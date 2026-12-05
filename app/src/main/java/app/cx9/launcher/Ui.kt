@@ -149,6 +149,7 @@ private val SLOT_ICONS = listOf(Ic.cast, Ic.nav, Ic.camera)
 fun LauncherApp(
     store: Store,
     media: MediaState,
+    speed: SpeedState,
     resumeTick: Int,
     homeTick: Int,
     hasLocation: Boolean,
@@ -224,7 +225,7 @@ fun LauncherApp(
                     .padding(start = px(40), end = px(40), top = px(20), bottom = px(28)),
             ) {
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
-                    ClockPanel(now, weather, hasLocation, onAskLocation, Modifier.width(px(460)).fillMaxHeight())
+                    ClockPanel(now, weather, speed, hasLocation, onAskLocation, Modifier.width(px(460)).fillMaxHeight())
                     MediaPanel(media, Modifier.width(px(600)).fillMaxHeight())
                     Shortcuts(store, apps, onPick = { drawer = it }, modifier = Modifier.weight(1f).fillMaxHeight())
                 }
@@ -310,7 +311,7 @@ private fun LocationWatcher(store: Store, hasLocation: Boolean) {
 // ---------- Clock and weather ----------
 
 @Composable
-private fun ClockPanel(now: Long, weather: Weather?, hasLocation: Boolean, onAskLocation: () -> Unit, modifier: Modifier) {
+private fun ClockPanel(now: Long, weather: Weather?, speed: SpeedState, hasLocation: Boolean, onAskLocation: () -> Unit, modifier: Modifier) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val is24 = DateFormat.is24HourFormat(ctx)
@@ -337,7 +338,19 @@ private fun ClockPanel(now: Long, weather: Weather?, hasLocation: Boolean, onAsk
         Column {
             Box(Modifier.fillMaxWidth().height(1.dp).background(pal.line))
             Gap(26)
-            if (weather != null) {
+            val kmh = speed.kmh
+            // `now` changes every second, so this re-checks whether the car is moving each second.
+            if (now > 0 && kmh != null && speed.showing()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.gauge, contentDescription = null, tint = pal.accent, modifier = Modifier.size(px(64)))
+                    Gap(22)
+                    Row {
+                        Txt("$kmh", 96, weight = FontWeight.Light, tabular = true, lineHeight = 100, maxLines = 1, modifier = Modifier.alignByBaseline())
+                        Gap(12)
+                        Txt("km/h", 28, pal.fg2, FontWeight.Medium, modifier = Modifier.alignByBaseline())
+                    }
+                }
+            } else if (weather != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Ic.weather, contentDescription = null, tint = pal.accent, modifier = Modifier.size(px(64)))
                     Gap(22)

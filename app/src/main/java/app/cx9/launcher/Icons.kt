@@ -97,6 +97,7 @@ object Ic {
         "M21 15l-3.09-3.09a2 2 0 0 0-2.82 0L6 21",
     )
     val check = line("check", "M20 6L9 17l-5-5")
+    val gauge = line("gauge", "M12 14l4-4", "M3.34 19a10 10 0 1 1 17.32 0")
     val play = build("play", emptyList(), listOf("M7 4L20 12L7 20Z"))
     val pause = build("pause", emptyList(), listOf("M6 4h4v16h-4z", "M14 4h4v16h-4z"))
     val prev = build("prev", listOf("M5 5v14"), listOf("M19 20L9 12L19 4Z"), width = 2.4f)

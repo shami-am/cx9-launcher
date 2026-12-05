@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private lateinit var store: Store
     private lateinit var media: MediaState
+    private lateinit var speed: SpeedState
     private val resumeTick = mutableIntStateOf(0)
     private val homeTick = mutableIntStateOf(0)
 
@@ -29,6 +30,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        speed.start()
         resumeTick.intValue++
     }
 
@@ -37,6 +39,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         store = Store(this)
         media = MediaState(this)
+        speed = SpeedState(this)
         if (!hasLocation() && !store.askedLocation) {
             store.askedLocation = true
             requestLocation()
@@ -45,6 +48,7 @@ class MainActivity : ComponentActivity() {
             LauncherApp(
                 store = store,
                 media = media,
+                speed = speed,
                 resumeTick = resumeTick.intValue,
                 homeTick = homeTick.intValue,
                 hasLocation = hasLocation(),
@@ -65,12 +69,14 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         media.start()
+        speed.start()
         resumeTick.intValue++
     }
 
     override fun onPause() {
         super.onPause()
         media.stop()
+        speed.stop()
     }
 
     override fun onNewIntent(intent: Intent) {
