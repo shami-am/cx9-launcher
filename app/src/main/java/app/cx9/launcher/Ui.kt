@@ -193,6 +193,7 @@ fun LauncherApp(
     val pal = remember(dark, store.hue) { Colors.palette(dark, store.hue) }
     val apps = remember(resumeTick) { Apps.list(ctx) }
     val photo = remember(store.photoVersion) { Photo.load(ctx) }
+    val originalHome = remember(resumeTick) { Apps.originalHome(ctx) }
 
     var showCustom by remember { mutableStateOf(false) }
     var drawer by remember { mutableStateOf<Int?>(null) }
@@ -246,6 +247,7 @@ fun LauncherApp(
                 AppDrawer(
                     apps = apps,
                     slot = slot,
+                    originalHome = originalHome,
                     onChoose = { app ->
                         if (slot < 0) Apps.launch(ctx, app.component) else store.setTile(slot, app.component)
                         drawer = null
@@ -564,39 +566,18 @@ private fun BottomBar(
         }
     }
 
-    var level by remember { mutableFloatStateOf(Sys.brightness(ctx).toFloat()) }
-    LaunchedEffect(resumeTick) { level = Sys.brightness(ctx).toFloat() }
-
     Row(
         modifier.panel().padding(horizontal = px(28)),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Ic.sun, contentDescription = "Brightness", tint = pal.fg2, modifier = Modifier.size(px(34)))
-            Gap(18)
-            Slider(
-                value = level,
-                onValueChange = {
-                    level = it
-                    Sys.setBrightness(ctx, it.roundToInt())
-                },
-                onValueChangeFinished = { if (!Sys.canWriteSettings(ctx)) Sys.openWriteSettings(ctx) },
-                valueRange = 1f..100f,
-                modifier = Modifier.width(px(300)),
-                colors = SliderDefaults.colors(
-                    thumbColor = pal.accent,
-                    activeTrackColor = pal.accent,
-                    inactiveTrackColor = pal.line,
-                ),
-            )
-            Gap(18)
-            Txt("${level.roundToInt()}%", 22, weight = FontWeight.Medium, tabular = true, maxLines = 1, modifier = Modifier.width(px(64)))
-        }
-
         ModeSwitch(store, itemWidth = 112)
 
         Row(horizontalArrangement = Arrangement.spacedBy(px(12))) {
+            // The screen sets its own backlight, so this opens the screen's own brightness control.
+            Quick(Ic.sun, "Brightness", false, onLong = { Sys.openDisplaySettings(ctx) }) {
+                Sys.openBrightness(ctx)
+            }
             Quick(Ic.wifi, "Wi-Fi", wifi, onLong = { Sys.openWifiSettings(ctx) }) {
                 val target = !wifi
                 if (Sys.setWifi(ctx, target)) wifi = target else Sys.openWifiSettings(ctx)
@@ -683,7 +664,7 @@ private fun CustomizeSheet(
 ) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
-    val canWrite = remember(resumeTick) { Sys.canWriteSettings(ctx) }
+    val originalHome = remember(resumeTick) { Apps.originalHome(ctx) }
     val shape = RoundedCornerShape(px(32))
 
     Box(
@@ -790,9 +771,15 @@ private fun CustomizeSheet(
                 Gap(28)
                 Txt("Setup", 22, weight = FontWeight.SemiBold)
                 Gap(8)
-                SetupRow("Use as home screen", "Choose CX-9 Home so it opens when you press Home.", "Choose") { Sys.openHomeSettings(ctx) }
+                SetupRow("Use as home screen", "Choose which home screen opens when you press Home.", "Choose") { Sys.openHomeSettings(ctx) }
+                if (originalHome != null) {
+                    SetupRow(
+                        "Original home screen",
+                        "Open the screen's old home screen. Pressing Home brings you back here.",
+                        "Open",
+                    ) { Apps.openHome(ctx, originalHome.component) }
+                }
                 SetupRow("What's playing", "Lets the home screen show and control music.", if (media.hasAccess) null else "Allow") { Sys.openMediaAccess(ctx) }
-                SetupRow("Brightness slider", "Lets the slider change the screen brightness.", if (canWrite) null else "Allow") { Sys.openWriteSettings(ctx) }
                 SetupRow("Weather", "Uses the screen's location for local weather and sunset times.", if (hasLocation) null else "Allow", onAskLocation)
                 SetupRow("Shortcuts", "Put the shortcuts back to the apps they started with.", "Reset") { store.resetTiles() }
             }
@@ -885,7 +872,7 @@ private fun HueSlider(hue: Float, onChange: (Float) -> Unit, modifier: Modifier)
 // ---------- App list ----------
 
 @Composable
-private fun AppDrawer(apps: List<AppEntry>, slot: Int, onChoose: (AppEntry) -> Unit, onClose: () -> Unit) {
+private fun AppDrawer(apps: List<AppEntry>, slot: Int, originalHome: AppEntry?, onChoose: (AppEntry) -> Unit, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val shape = RoundedCornerShape(px(32))
@@ -918,22 +905,37 @@ private fun AppDrawer(apps: List<AppEntry>, slot: Int, onChoose: (AppEntry) -> U
                 verticalArrangement = Arrangement.spacedBy(px(12)),
                 horizontalArrangement = Arrangement.spacedBy(px(12)),
             ) {
-                items(apps, key = { it.component.flattenToString() }) { app ->
-                    Column(
-                        Modifier.clip(RoundedCornerShape(px(20))).clickable { onChoose(app) }.padding(px(12)),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        val icon = remember(app.component) { Apps.icon(ctx, app.component) }
-                        if (icon != null) {
-                            Image(icon, contentDescription = null, modifier = Modifier.size(px(88)))
-                        } else {
-                            Box(Modifier.size(px(88)).clip(RoundedCornerShape(px(20))).background(pal.line))
+                if (slot < 0 && originalHome != null) {
+                    item(key = "original-home") {
+                        AppCell(originalHome, "Original home screen") {
+                            Apps.openHome(ctx, originalHome.component)
+                            onClose()
                         }
-                        Gap(10)
-                        Txt(app.label, 18, align = TextAlign.Center, maxLines = 2)
                     }
+                }
+                items(apps, key = { it.component.flattenToString() }) { app ->
+                    AppCell(app, app.label) { onChoose(app) }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AppCell(app: AppEntry, label: String, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val pal = LocalPal.current
+    Column(
+        Modifier.clip(RoundedCornerShape(px(20))).clickable(onClick = onClick).padding(px(12)),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val icon = remember(app.component) { Apps.icon(ctx, app.component) }
+        if (icon != null) {
+            Image(icon, contentDescription = null, modifier = Modifier.size(px(88)))
+        } else {
+            Box(Modifier.size(px(88)).clip(RoundedCornerShape(px(20))).background(pal.line))
+        }
+        Gap(10)
+        Txt(label, 18, align = TextAlign.Center, maxLines = 2)
     }
 }

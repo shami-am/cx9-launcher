@@ -50,24 +50,27 @@ object Sys {
         false
     }
 
-    fun brightness(ctx: Context): Int = try {
-        Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS) * 100 / 255
-    } catch (e: Exception) {
-        70
+    /**
+     * The TS10 drives its backlight itself, so Android's brightness setting doesn't control it.
+     * This pulls down the screen's own quick panel (where its brightness slider is); if the
+     * system won't allow that, it opens the display settings instead.
+     */
+    fun openBrightness(ctx: Context) {
+        val bar = ctx.getSystemService("statusbar")
+        if (bar != null) {
+            for (name in listOf("expandSettingsPanel", "expandNotificationsPanel")) {
+                try {
+                    bar.javaClass.getMethod(name).invoke(bar)
+                    return
+                } catch (e: Exception) {
+                }
+            }
+        }
+        openDisplaySettings(ctx)
     }
 
-    fun canWriteSettings(ctx: Context): Boolean = Settings.System.canWrite(ctx)
-
-    fun setBrightness(ctx: Context, percent: Int): Boolean {
-        if (!canWriteSettings(ctx)) return false
-        return try {
-            val cr = ctx.contentResolver
-            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (percent * 255 / 100).coerceIn(1, 255))
-            true
-        } catch (e: Exception) {
-            false
-        }
+    fun openDisplaySettings(ctx: Context) {
+        if (!open(ctx, Intent(Settings.ACTION_DISPLAY_SETTINGS))) open(ctx, Intent(Settings.ACTION_SETTINGS))
     }
 
     /** Stops apps running in the background, except the ones in [keep]. Returns how many it asked to stop. */
@@ -110,10 +113,6 @@ object Sys {
             Intent(Settings.ACTION_WIRELESS_SETTINGS),
         )
         for (i in tries) if (open(ctx, i)) return
-    }
-
-    fun openWriteSettings(ctx: Context) {
-        open(ctx, Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + ctx.packageName)))
     }
 
     fun openMediaAccess(ctx: Context) {

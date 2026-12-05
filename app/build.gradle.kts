@@ -6,7 +6,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val keystoreFile: String? = System.getenv("KEYSTORE_FILE")
+fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotEmpty() }
+
+// The permanent signing key comes from the repository's private GitHub secrets (see the build workflow).
+val keystoreFile: String? = env("KEYSTORE_FILE")
 
 android {
     namespace = "app.cx9.launcher"
@@ -25,9 +28,9 @@ android {
         create("release") {
             if (keystoreFile != null) {
                 storeFile = file(keystoreFile)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
+                storePassword = env("KEYSTORE_PASSWORD")
+                keyAlias = env("KEY_ALIAS") ?: "cx9home"
+                keyPassword = env("KEY_PASSWORD") ?: env("KEYSTORE_PASSWORD")
             }
         }
     }
