@@ -36,6 +36,10 @@ class Store(ctx: Context) {
         get() = p.getBoolean("askedLocation", false)
         set(v) = p.edit().putBoolean("askedLocation", v).apply()
 
+    var askedStorage: Boolean
+        get() = p.getBoolean("askedStorage", false)
+        set(v) = p.edit().putBoolean("askedStorage", v).apply()
+
     fun updateHue(v: Float) {
         hue = v
         p.edit().putFloat("hue", v).apply()

@@ -48,17 +48,18 @@ class MainActivity : ComponentActivity() {
         speed = SpeedState(this) { km -> if (obd.status != ObdStatus.Connected) service.addGpsDistance(km) }
         if (has(Manifest.permission.WRITE_EXTERNAL_STORAGE)) service.tryRestore()
 
-        // Ask once for location (weather, sunset, speed) and storage (the service backup file).
+        // Ask once for location (weather, sunset, speed) and once for storage (the service backup file).
+        val wanted = mutableListOf<String>()
         if (!store.askedLocation) {
             store.askedLocation = true
-            val missing = listOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-            ).filter { !has(it) }
-            if (missing.isNotEmpty()) askPermissions.launch(missing.toTypedArray())
+            wanted += listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         }
+        if (!store.askedStorage) {
+            store.askedStorage = true
+            wanted += listOf(Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        val missing = wanted.filter { !has(it) }
+        if (missing.isNotEmpty()) askPermissions.launch(missing.toTypedArray())
 
         setContent {
             LauncherApp(
