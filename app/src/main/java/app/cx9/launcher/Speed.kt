@@ -13,13 +13,14 @@ import androidx.compose.runtime.setValue
 import kotlin.math.roundToInt
 
 /** Current speed from the screen's GPS, updated every second while the home screen is showing. */
-class SpeedState(ctx: Context) {
+class SpeedState(ctx: Context, private val onDistanceKm: (Double) -> Unit = {}) {
     var kmh by mutableStateOf<Int?>(null)
         private set
 
     private var lastFixAt = 0L
     private var lastMovingAt = 0L
     private val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    private var prev: Location? = null
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -28,6 +29,13 @@ class SpeedState(ctx: Context) {
             val v = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt() else null
             kmh = if (v != null && v < 3) 0 else v
             if ((kmh ?: 0) >= 5) lastMovingAt = t
+            // Distance driven while the home screen is showing, for the odometer when no adapter is connected.
+            val p = prev
+            if (p != null && (kmh ?: 0) >= 5 && location.hasAccuracy() && location.accuracy < 30f) {
+                val d = p.distanceTo(location) / 1000.0
+                if (d < 0.2) onDistanceKm(d)
+            }
+            prev = location
         }
 
         @Deprecated("Deprecated in Android")
@@ -52,6 +60,7 @@ class SpeedState(ctx: Context) {
         } catch (e: Exception) {
         }
         kmh = null
+        prev = null
     }
 
     /** True while driving, and for 30 seconds after the car stops (so it doesn't flicker at lights). */

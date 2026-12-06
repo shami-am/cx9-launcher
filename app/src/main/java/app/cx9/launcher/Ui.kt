@@ -150,6 +150,8 @@ fun LauncherApp(
     store: Store,
     media: MediaState,
     speed: SpeedState,
+    obd: ObdManager,
+    service: ServiceStore,
     resumeTick: Int,
     homeTick: Int,
     hasLocation: Boolean,
@@ -198,13 +200,20 @@ fun LauncherApp(
 
     var showCustom by remember { mutableStateOf(false) }
     var drawer by remember { mutableStateOf<Int?>(null) }
+    var carPage by remember { mutableStateOf(false) }
     LaunchedEffect(homeTick) {
         showCustom = false
         drawer = null
+        carPage = false
     }
-    BackHandler(enabled = showCustom || drawer != null) {
-        showCustom = false
-        drawer = null
+    LaunchedEffect(carPage) { obd.detailed = carPage }
+    BackHandler(enabled = showCustom || drawer != null || carPage) {
+        if (showCustom || drawer != null) {
+            showCustom = false
+            drawer = null
+        } else {
+            carPage = false
+        }
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(pal.ground)) {
@@ -218,14 +227,16 @@ fun LauncherApp(
             }
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = store.dim / 100f)))
 
-            Column(
+            if (carPage) {
+                CarHealthPage(obd, service, onBack = { carPage = false })
+            } else Column(
                 Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.systemBars)
                     .padding(start = px(40), end = px(40), top = px(20), bottom = px(28)),
             ) {
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
-                    ClockPanel(now, weather, speed, hasLocation, onAskLocation, Modifier.width(px(460)).fillMaxHeight())
+                    ClockPanel(now, weather, speed, obd, hasLocation, onAskLocation, Modifier.width(px(460)).fillMaxHeight())
                     MediaPanel(media, Modifier.width(px(600)).fillMaxHeight())
                     Shortcuts(store, apps, onPick = { drawer = it }, modifier = Modifier.weight(1f).fillMaxHeight())
                 }
@@ -233,6 +244,9 @@ fun LauncherApp(
                 BottomBar(
                     store = store,
                     media = media,
+                    obd = obd,
+                    service = service,
+                    onCarHealth = { carPage = true },
                     apps = apps,
                     resumeTick = resumeTick,
                     customOpen = showCustom,
@@ -311,7 +325,7 @@ private fun LocationWatcher(store: Store, hasLocation: Boolean) {
 // ---------- Clock and weather ----------
 
 @Composable
-private fun ClockPanel(now: Long, weather: Weather?, speed: SpeedState, hasLocation: Boolean, onAskLocation: () -> Unit, modifier: Modifier) {
+private fun ClockPanel(now: Long, weather: Weather?, speed: SpeedState, obd: ObdManager, hasLocation: Boolean, onAskLocation: () -> Unit, modifier: Modifier) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val is24 = DateFormat.is24HourFormat(ctx)
@@ -338,9 +352,12 @@ private fun ClockPanel(now: Long, weather: Weather?, speed: SpeedState, hasLocat
         Column {
             Box(Modifier.fillMaxWidth().height(1.dp).background(pal.line))
             Gap(26)
-            val kmh = speed.kmh
+            // Prefer the car's own speed from the OBD adapter; fall back to GPS.
             // `now` changes every second, so this re-checks whether the car is moving each second.
-            if (now > 0 && kmh != null && speed.showing()) {
+            val carKmh = obd.carSpeed()
+            val kmh = carKmh ?: speed.kmh
+            val moving = if (carKmh != null) obd.carMoving() else speed.showing()
+            if (now > 0 && kmh != null && moving) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Ic.gauge, contentDescription = null, tint = pal.accent, modifier = Modifier.size(px(64)))
                     Gap(22)
@@ -471,7 +488,7 @@ private fun RoundButton(icon: ImageVector, size: Number, bg: Color, tint: Color,
 }
 
 @Composable
-private fun PillButton(text: String, bg: Color, fg: Color, onClick: () -> Unit) {
+internal fun PillButton(text: String, bg: Color, fg: Color, onClick: () -> Unit) {
     Box(
         Modifier.height(px(64)).clip(RoundedCornerShape(px(18))).background(bg).clickable(onClick = onClick).padding(horizontal = px(32)),
         contentAlignment = Alignment.Center,
@@ -558,6 +575,9 @@ private fun TileCard(
 private fun BottomBar(
     store: Store,
     media: MediaState,
+    obd: ObdManager,
+    service: ServiceStore,
+    onCarHealth: () -> Unit,
     apps: List<AppEntry>,
     resumeTick: Int,
     customOpen: Boolean,
@@ -587,6 +607,16 @@ private fun BottomBar(
         ModeSwitch(store, itemWidth = 112)
 
         Row(horizontalArrangement = Arrangement.spacedBy(px(12))) {
+            val codeCount = obd.codes?.size ?: 0
+            val serviceSoon = service.dueSoon(System.currentTimeMillis())
+            Quick(
+                Ic.pulse,
+                "Car health",
+                false,
+                badge = if (codeCount > 0) "$codeCount" else if (serviceSoon) "!" else null,
+                badgeColor = if (codeCount > 0) Color(0xFFE5484D) else Color(0xFFF5A524),
+                onClick = onCarHealth,
+            )
             // The screen sets its own backlight, so this opens the screen's own brightness control.
             Quick(Ic.sun, "Brightness", false, onLong = { Sys.openDisplaySettings(ctx) }) {
                 Sys.openBrightness(ctx)
@@ -620,8 +650,17 @@ private fun BottomBar(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Quick(icon: ImageVector, label: String, on: Boolean, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+private fun Quick(
+    icon: ImageVector,
+    label: String,
+    on: Boolean,
+    onLong: (() -> Unit)? = null,
+    badge: String? = null,
+    badgeColor: Color = Color(0xFFE5484D),
+    onClick: () -> Unit,
+) {
     val pal = LocalPal.current
+    Box {
     Column(
         Modifier
             .size(px(118), px(84))
@@ -634,6 +673,20 @@ private fun Quick(icon: ImageVector, label: String, on: Boolean, onLong: (() -> 
         Icon(icon, contentDescription = null, tint = if (on) pal.accent else pal.fg2, modifier = Modifier.size(px(30)))
         Gap(6)
         Txt(label, 17, weight = FontWeight.Medium, maxLines = 1)
+    }
+    if (badge != null) {
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = px(6), end = px(24))
+                .size(px(26))
+                .clip(CircleShape)
+                .background(badgeColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Txt(badge, 15, Color.White, FontWeight.Bold, maxLines = 1)
+        }
+    }
     }
 }
 

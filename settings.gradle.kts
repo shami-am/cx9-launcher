@@ -11,6 +11,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // usb-serial-for-android (talks to the OBD adapter's USB chip)
+        maven("https://jitpack.io")
     }
 }
 
