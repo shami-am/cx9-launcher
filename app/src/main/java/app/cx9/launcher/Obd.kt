@@ -34,7 +34,7 @@ enum class ObdStatus { NoAdapter, NeedsPermission, Connecting, NoCar, Connected 
  * Talks to an ELM327 OBD-II adapter plugged into the screen's USB port
  * (CH340, FTDI, CP210x and PL2303 chips all work through usb-serial-for-android).
  */
-class ObdManager(private val ctx: Context, private val service: ServiceStore) {
+class ObdManager(private val ctx: Context, private val service: ServiceStore, private val trips: TripStore) {
     var status by mutableStateOf(ObdStatus.NoAdapter)
         private set
     var rpm by mutableStateOf<Int?>(null)
@@ -72,8 +72,9 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore) {
     @Volatile
     var detailed = false
 
+    /** True while the home screen app is in front; polling slows down a little otherwise. */
     @Volatile
-    private var active = false
+    private var visible = false
     private var job: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val io = Mutex()
@@ -84,14 +85,19 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore) {
     private var lastSpeedAt = 0L
     private var lastMovingAt = 0L
     private var lastDistanceRead = 0L
+    private var lastRpmAt = 0L
+    private var lastSpeedSample = 0L
+    private var lastFuelSample = 0L
+    private var lambda: Double? = null
 
+    /** Starts (or keeps) talking to the adapter. It keeps going in the background for the trip computer. */
     fun resume() {
-        active = true
+        visible = true
         if (job?.isActive != true) job = scope.launch { loop() }
     }
 
     fun pause() {
-        active = false
+        visible = false
     }
 
     fun askPermissionAgain() {
@@ -109,6 +115,9 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore) {
         return v >= 5 || SystemClock.elapsedRealtime() - lastMovingAt < 30_000
     }
 
+    fun engineRunning(): Boolean =
+        status == ObdStatus.Connected && (rpm ?: 0) > 400 && SystemClock.elapsedRealtime() - lastRpmAt < 3_000
+
     private suspend fun loop() {
         while (currentCoroutineContext().isActive) {
             try {
@@ -118,10 +127,6 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore) {
                         continue
                     }
                 }
-                if (!active) {
-                    delay(1_000)
-                    continue
-                }
                 poll()
             } catch (e: CancellationException) {
                 throw e
@@ -129,6 +134,10 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore) {
                 close()
                 status = ObdStatus.NoAdapter
                 delay(2_000)
+            }
+            if (status != ObdStatus.Connected) {
+                lastSpeedSample = 0L
+                lastFuelSample = 0L
             }
         }
     }
@@ -203,12 +212,27 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore) {
         }
         val now = SystemClock.elapsedRealtime()
         val sp = supported
+        val detailed = this.detailed && visible
         pid(0x0D)?.getOrNull(0)?.let {
             speed = it
             lastSpeedAt = now
             if (it >= 5) lastMovingAt = now
+            // The car's own speed fills distance gaps when GPS has no fix.
+            if (lastSpeedSample != 0L) {
+                val dt = (now - lastSpeedSample).coerceAtMost(5_000L)
+                trips.addCarKm(it * dt / 3_600_000.0)
+            }
+            lastSpeedSample = now
         }
-        pid(0x0C)?.takeIf { it.size >= 2 }?.let { rpm = (it[0] * 256 + it[1]) / 4 }
+        pid(0x0C)?.takeIf { it.size >= 2 }?.let {
+            rpm = (it[0] * 256 + it[1]) / 4
+            lastRpmAt = now
+        }
+        fuelRate(sp)?.let { lph ->
+            val dt = if (lastFuelSample != 0L) (now - lastFuelSample).coerceAtMost(5_000L) else 0L
+            trips.addFuel(lph * dt / 3_600_000.0)
+            lastFuelSample = now
+        }
         if (detailed || cycle % 25 == 0) {
             if (0x05 in sp) pid(0x05)?.getOrNull(0)?.let { coolant = it - 40 }
             volts = readVolts()
@@ -229,6 +253,40 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore) {
         if (now - lastDistanceRead > 30_000) readDistance()
         cycle++
         delay(if (detailed) 150 else 400)
+    }
+
+    /**
+     * Fuel flow in litres per hour: the engine's own fuel-rate reading if it has one, otherwise worked out
+     * from the air flow (MAF) and the air-fuel ratio, or from manifold pressure as a last resort.
+     * The fill-ups correct whatever error is left.
+     */
+    private suspend fun fuelRate(sp: Set<Int>): Double? {
+        if (0x5E in sp) {
+            pid(0x5E)?.takeIf { it.size >= 2 }?.let { return (it[0] * 256 + it[1]) / 20.0 }
+        }
+        val grams: Double = when {
+            0x10 in sp -> pid(0x10)?.takeIf { it.size >= 2 }?.let { (it[0] * 256 + it[1]) / 100.0 } ?: return null
+            0x0B in sp && 0x0F in sp -> {
+                val map = pid(0x0B)?.getOrNull(0) ?: return null
+                val iat = pid(0x0F)?.getOrNull(0)?.minus(40) ?: return null
+                val r = rpm ?: return null
+                // Speed-density: 2.5 L engine, about 85% volumetric efficiency.
+                val imap = r * map / (iat + 273.15) / 2.0
+                imap / 60.0 * 0.85 * 2.488 * 28.97 / 8.314
+            }
+            else -> return null
+        }
+        if (0x44 in sp && cycle % 2 == 0) {
+            pid(0x44)?.takeIf { it.size >= 2 }?.let { lambda = (it[0] * 256 + it[1]) * 2.0 / 65536.0 }
+        }
+        val lam = lambda
+        val ratio = when {
+            lam == null || lam < 0.6 -> 1.0
+            lam > 1.5 -> return 0.0 // Fuel cut while coasting.
+            else -> lam
+        }
+        // Grams of air per second → grams of fuel (stoichiometric 14.7:1) → litres (petrol ≈ 745 g/L) per hour.
+        return grams / (14.7 * ratio) / 745.0 * 3_600.0
     }
 
     private suspend fun readVolts(): Double? {

@@ -94,6 +94,12 @@ class ServiceStore(ctx: Context) {
         private set
     val history = mutableStateListOf<ServiceRecord>()
 
+    /** Adds other sections (trips and fill-ups) to the backup file. */
+    var addToBackup: (JSONObject) -> Unit = {}
+
+    /** Hands the restored backup to the other sections. */
+    var onRestore: (JSONObject) -> Unit = {}
+
     /** True until the user changes something or a backup is restored on a fresh install. */
     private var fresh = false
     private var lastCarDistance: Int? = null
@@ -262,7 +268,12 @@ class ServiceStore(ctx: Context) {
     /** Writes the backup file, but never overwrites an existing backup with fresh-install defaults. */
     fun backup() {
         if (fresh && Backup.exists()) return
-        backupNote = if (Backup.save(toJson())) "Saved to Downloads/CX9 Home" else "Couldn't save (storage permission needed)"
+        val json = toJson()
+        try {
+            addToBackup(json)
+        } catch (e: Exception) {
+        }
+        backupNote = if (Backup.save(json)) "Saved to Downloads/CX9 Home" else "Couldn't save (storage permission needed)"
     }
 
     /** On a fresh install, picks up the backup file if there is one. */
@@ -272,6 +283,10 @@ class ServiceStore(ctx: Context) {
         load(json)
         fresh = false
         save()
+        try {
+            onRestore(json)
+        } catch (e: Exception) {
+        }
         backupNote = "Restored from Downloads/CX9 Home"
         return true
     }

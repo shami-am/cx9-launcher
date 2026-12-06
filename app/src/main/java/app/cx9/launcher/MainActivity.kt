@@ -18,9 +18,6 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private lateinit var store: Store
     private lateinit var media: MediaState
-    private lateinit var speed: SpeedState
-    private lateinit var service: ServiceStore
-    private lateinit var obd: ObdManager
     private val resumeTick = mutableIntStateOf(0)
     private val homeTick = mutableIntStateOf(0)
 
@@ -33,8 +30,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        speed.start()
-        if (has(Manifest.permission.WRITE_EXTERNAL_STORAGE)) service.tryRestore()
+        Car.speed.start()
+        if (has(Manifest.permission.WRITE_EXTERNAL_STORAGE)) Car.service.tryRestore()
         resumeTick.intValue++
     }
 
@@ -43,10 +40,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         store = Store(this)
         media = MediaState(this)
-        service = ServiceStore(this)
-        obd = ObdManager(this, service)
-        speed = SpeedState(this) { km -> if (obd.status != ObdStatus.Connected) service.addGpsDistance(km) }
-        if (has(Manifest.permission.WRITE_EXTERNAL_STORAGE)) service.tryRestore()
+        // GPS, the adapter, the odometer and the trip computer live outside this screen and keep running.
+        Car.start(this)
+        if (has(Manifest.permission.WRITE_EXTERNAL_STORAGE)) Car.service.tryRestore()
 
         // Ask once for location (weather, sunset, speed) and once for storage (the service backup file).
         val wanted = mutableListOf<String>()
@@ -65,9 +61,10 @@ class MainActivity : ComponentActivity() {
             LauncherApp(
                 store = store,
                 media = media,
-                speed = speed,
-                obd = obd,
-                service = service,
+                speed = Car.speed,
+                obd = Car.obd,
+                service = Car.service,
+                trips = Car.trips,
                 resumeTick = resumeTick.intValue,
                 homeTick = homeTick.intValue,
                 hasLocation = hasLocation(),
@@ -89,25 +86,23 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         media.start()
-        speed.start()
-        obd.resume()
+        Car.start(this)
         resumeTick.intValue++
     }
 
     override fun onPause() {
         super.onPause()
         media.stop()
-        speed.stop()
-        obd.pause()
-        service.save()
-        service.backup()
+        // GPS and the adapter keep going for the trip computer; only the detailed polling slows down.
+        Car.obd.pause()
+        Car.saveAll()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // The OBD adapter was plugged in: just (re)connect, keep whatever page is open.
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            obd.resume()
+            Car.obd.resume()
             return
         }
         // Pressing Home while already home closes any open panel.

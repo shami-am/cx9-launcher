@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -56,24 +57,24 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val OK = Color(0xFF3FB950)
-private val WARN = Color(0xFFF5A524)
-private val ALERT = Color(0xFFE5484D)
-private val ALERT_TEXT = Color(0xFFFF8589)
-private val GO = Color(0xFF2EA043)
+internal val OK = Color(0xFF3FB950)
+internal val WARN = Color(0xFFF5A524)
+internal val ALERT = Color(0xFFE5484D)
+internal val ALERT_TEXT = Color(0xFFFF8589)
+internal val GO = Color(0xFF2EA043)
 
 private data class Reading(val value: String, val unit: String, val status: String, val color: Color)
 
 @Composable
-private fun tileBg(): Color = if (LocalPal.current.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
+internal fun tileBg(): Color = if (LocalPal.current.dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
 
 @Composable
-private fun SectionLabel(text: String, size: Number = 18) {
+internal fun SectionLabel(text: String, size: Number = 18) {
     Txt(text.uppercase(), size, LocalPal.current.fg2, FontWeight.SemiBold, maxLines = 1)
 }
 
 @Composable
-private fun SmallButton(text: String, onClick: () -> Unit) {
+internal fun SmallButton(text: String, onClick: () -> Unit) {
     Box(
         Modifier.height(px(52)).clip(RoundedCornerShape(px(16))).background(tileBg()).clickable(onClick = onClick).padding(horizontal = px(22)),
         contentAlignment = Alignment.Center,
@@ -92,20 +93,29 @@ private fun ago(checkedAt: Long): String {
     }
 }
 
+/** The Car page: a Health tab (codes, live data, service) and a Trips & fuel tab. */
 @Composable
-fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
+fun CarPage(obd: ObdManager, service: ServiceStore, trips: TripStore, tab: Int, onTab: (Int) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
     var confirmService by remember { mutableStateOf(false) }
     var editOdo by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
+    var addFill by remember { mutableStateOf(false) }
+    var deleteFill by remember { mutableStateOf<FillUp?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(5_000)
             now = System.currentTimeMillis()
         }
+    }
+    // Every reading is polled only while the Health tab is showing.
+    DisposableEffect(tab) {
+        obd.detailed = tab == 0
+        onDispose { obd.detailed = false }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -124,27 +134,46 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
                     Gap(8)
                     Txt("Home", 22, weight = FontWeight.SemiBold)
                 }
-                Gap(28)
-                Txt("Car health", 36, weight = FontWeight.SemiBold)
+                Gap(24)
+                Segmented(
+                    labels = listOf("Health", "Trips & fuel"),
+                    selected = tab,
+                    onSelect = onTab,
+                    height = 52,
+                    font = 21,
+                    pad = 6,
+                    container = Modifier.panel(20),
+                )
                 Spacer(Modifier.weight(1f))
                 StatusChip(obd)
             }
             Gap(24)
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
-                CheckEnginePanel(obd, onClear = { confirmClear = true }, modifier = Modifier.width(px(470)).fillMaxHeight())
-                LiveDataPanel(obd, Modifier.width(px(680)).fillMaxHeight())
-                ServicePanel(
-                    service,
-                    now,
-                    onDone = { confirmService = true },
-                    onEditOdo = { editOdo = true },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
+            if (tab == 0) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
+                    CheckEnginePanel(obd, onClear = { confirmClear = true }, modifier = Modifier.width(px(470)).fillMaxHeight())
+                    LiveDataPanel(obd, Modifier.width(px(680)).fillMaxHeight())
+                    ServicePanel(
+                        service,
+                        now,
+                        onDone = { confirmService = true },
+                        onEditOdo = { editOdo = true },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                }
+            } else {
+                TripsBody(
+                    trips = trips,
+                    now = now,
+                    onReset = { confirmReset = true },
+                    onAdd = { addFill = true },
+                    onDelete = { deleteFill = it },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
         }
 
         if (confirmClear) {
-            Dialog(
+            ConfirmDialog(
                 title = "Clear trouble codes?",
                 body = "This turns the check-engine light off and resets the engine's self-checks, which take a few drives to finish again. " +
                     "It doesn't fix anything: if the problem is still there, the code comes back.",
@@ -161,7 +190,7 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
         }
         if (confirmService) {
             val km = service.nextKm
-            Dialog(
+            ConfirmDialog(
                 title = "Mark the ${fmtKm(km)} service as done?",
                 body = "It's recorded at ${fmtKm(service.odo.toInt())}, today. The next service will be due at ${fmtKm(km + 10_000)} " +
                     "or in 6 months, whichever comes first.",
@@ -177,6 +206,37 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
             OdometerDialog(service.odo.roundToInt(), onCancel = { editOdo = false }) { km ->
                 editOdo = false
                 service.setOdometerManual(km.toDouble())
+            }
+        }
+        if (confirmReset) {
+            ConfirmDialog(
+                title = "Reset this trip?",
+                body = "Distance, time, fuel and cost since ${fmtDate(trips.since.startedAt)} go back to zero. Your fill-up history isn't affected.",
+                confirm = "Reset",
+                confirmColor = ALERT,
+                onCancel = { confirmReset = false },
+            ) {
+                confirmReset = false
+                trips.resetSince()
+            }
+        }
+        if (addFill) {
+            AddFillUpDialog(trips, service.odo, onCancel = { addFill = false }) { litres, price, full ->
+                addFill = false
+                trips.addFillUp(litres, price, full, service.odo)
+                Toast.makeText(ctx, "Fill-up saved", Toast.LENGTH_SHORT).show()
+            }
+        }
+        deleteFill?.let { f ->
+            ConfirmDialog(
+                title = "Delete this fill-up?",
+                body = "${shortDate(f.at, now)} · ${fmt1(f.litres)} L · SAR ${fmtMoney(f.total)}. This can't be undone.",
+                confirm = "Delete",
+                confirmColor = ALERT,
+                onCancel = { deleteFill = null },
+            ) {
+                deleteFill = null
+                trips.deleteFillUp(f.at)
             }
         }
     }
@@ -572,15 +632,16 @@ private fun ServicePanel(service: ServiceStore, now: Long, onDone: () -> Unit, o
 // ---------- Dialogs ----------
 
 @Composable
-private fun DialogFrame(width: Number, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun DialogFrame(width: Number, onDismiss: () -> Unit, top: Boolean = false, content: @Composable () -> Unit) {
     val pal = LocalPal.current
     val shape = RoundedCornerShape(px(32))
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
-        contentAlignment = Alignment.Center,
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            .padding(top = if (top) px(70) else px(0)),
+        contentAlignment = if (top) Alignment.TopCenter else Alignment.Center,
     ) {
         Column(
             Modifier
@@ -597,7 +658,7 @@ private fun DialogFrame(width: Number, onDismiss: () -> Unit, content: @Composab
 }
 
 @Composable
-private fun Dialog(title: String, body: String, confirm: String, confirmColor: Color, onCancel: () -> Unit, onConfirm: () -> Unit) {
+internal fun ConfirmDialog(title: String, body: String, confirm: String, confirmColor: Color, onCancel: () -> Unit, onConfirm: () -> Unit) {
     val pal = LocalPal.current
     DialogFrame(800, onCancel) {
         Txt(title, 34, weight = FontWeight.SemiBold)

@@ -58,6 +58,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -152,6 +153,7 @@ fun LauncherApp(
     speed: SpeedState,
     obd: ObdManager,
     service: ServiceStore,
+    trips: TripStore,
     resumeTick: Int,
     homeTick: Int,
     hasLocation: Boolean,
@@ -201,12 +203,12 @@ fun LauncherApp(
     var showCustom by remember { mutableStateOf(false) }
     var drawer by remember { mutableStateOf<Int?>(null) }
     var carPage by remember { mutableStateOf(false) }
+    var carTab by remember { mutableIntStateOf(0) }
     LaunchedEffect(homeTick) {
         showCustom = false
         drawer = null
         carPage = false
     }
-    LaunchedEffect(carPage) { obd.detailed = carPage }
     BackHandler(enabled = showCustom || drawer != null || carPage) {
         if (showCustom || drawer != null) {
             showCustom = false
@@ -228,7 +230,7 @@ fun LauncherApp(
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = store.dim / 100f)))
 
             if (carPage) {
-                CarHealthPage(obd, service, onBack = { carPage = false })
+                CarPage(obd, service, trips, carTab, onTab = { carTab = it }, onBack = { carPage = false })
             } else Column(
                 Modifier
                     .fillMaxSize()
