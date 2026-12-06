@@ -51,7 +51,22 @@ object Apps {
             ?.let { AppEntry(it.loadLabel(pm).toString(), ComponentName(it.activityInfo.packageName, it.activityInfo.name)) }
     }
 
+    /** Package names of every home screen except this one (and Android's own fallback). */
+    fun otherHomePackages(ctx: Context): Set<String> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return ctx.packageManager.queryIntentActivities(intent, 0)
+            .map { it.activityInfo.packageName }
+            .filter { it != ctx.packageName && it != "com.android.settings" }
+            .toSet()
+    }
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("cx9", Context.MODE_PRIVATE)
+
+    /** True for 10 minutes after the user opens the old home screen on purpose. */
+    fun originalHomeAllowed(ctx: Context): Boolean = System.currentTimeMillis() < prefs(ctx).getLong("allowOriginalUntil", 0L)
+
     fun openHome(ctx: Context, cn: ComponentName): Boolean = try {
+        prefs(ctx).edit().putLong("allowOriginalUntil", System.currentTimeMillis() + 10 * 60_000L).apply()
         ctx.startActivity(
             Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_HOME)

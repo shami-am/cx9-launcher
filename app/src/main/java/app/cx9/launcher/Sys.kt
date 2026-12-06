@@ -119,6 +119,10 @@ object Sys {
         if (!open(ctx, Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))) open(ctx, Intent(Settings.ACTION_SETTINGS))
     }
 
+    fun openAccessibility(ctx: Context) {
+        if (!open(ctx, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))) open(ctx, Intent(Settings.ACTION_SETTINGS))
+    }
+
     fun openHomeSettings(ctx: Context) {
         if (!open(ctx, Intent(Settings.ACTION_HOME_SETTINGS))) open(ctx, Intent(Settings.ACTION_SETTINGS))
     }

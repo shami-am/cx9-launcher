@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CX-9 Home</string>
+    <string name="guard_label">CX-9 Home startup</string>
+    <string name="guard_description">When the car starts, the screen opens its old home screen on its own. This switches straight back to CX-9 Home. It only watches which app is opening, for 90 seconds after the screen starts, and reads nothing else.</string>
 </resources>
