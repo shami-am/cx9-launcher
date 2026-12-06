@@ -352,11 +352,12 @@ private fun ClockPanel(now: Long, weather: Weather?, speed: SpeedState, obd: Obd
         Column {
             Box(Modifier.fillMaxWidth().height(1.dp).background(pal.line))
             Gap(26)
-            // Prefer the car's own speed from the OBD adapter; fall back to GPS.
+            // GPS speed first: it's the true road speed, while the car's own reading is thrown off by tyre size.
+            // The adapter's speed only fills in when GPS has no fix (tunnels, car parks).
             // `now` changes every second, so this re-checks whether the car is moving each second.
-            val carKmh = obd.carSpeed()
-            val kmh = carKmh ?: speed.kmh
-            val moving = if (carKmh != null) obd.carMoving() else speed.showing()
+            val gpsOk = speed.showing()
+            val kmh = if (gpsOk) speed.kmh else obd.carSpeed()
+            val moving = gpsOk || obd.carMoving()
             if (now > 0 && kmh != null && moving) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Ic.gauge, contentDescription = null, tint = pal.accent, modifier = Modifier.size(px(64)))
