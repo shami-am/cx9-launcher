@@ -139,9 +139,9 @@ fun Modifier.panel(radius: Number = 28): Modifier {
     return this.clip(shape).background(pal.panel).border(1.dp, pal.line, shape)
 }
 
-private val SLOT_TITLES = listOf("TLink", "Google Maps", "Rear camera")
-private val SLOT_SUBS = listOf("CarPlay · Android Auto", "Navigate", "View now")
-private val SLOT_ICONS = listOf(Ic.cast, Ic.nav, Ic.camera)
+private val SLOT_TITLES = listOf("TLink", "Google Maps", "YouTube")
+private val SLOT_SUBS = listOf("CarPlay · Android Auto", "Navigate", "In Brave")
+private val SLOT_ICONS = listOf(Ic.cast, Ic.nav, Ic.video)
 
 // ---------- The whole home screen ----------
 
@@ -238,7 +238,7 @@ fun LauncherApp(
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
                     ClockPanel(now, weather, speed, obd, hasLocation, onAskLocation, Modifier.width(px(460)).fillMaxHeight())
                     MediaPanel(media, Modifier.width(px(600)).fillMaxHeight())
-                    Shortcuts(store, apps, onPick = { drawer = it }, modifier = Modifier.weight(1f).fillMaxHeight())
+                    Shortcuts(store, apps, media, onPick = { drawer = it }, modifier = Modifier.weight(1f).fillMaxHeight())
                 }
                 Gap(24)
                 BottomBar(
@@ -426,7 +426,10 @@ private fun MediaPanel(media: MediaState, modifier: Modifier) {
             }
             PillButton("Allow", pal.accent, pal.onAccent) { Sys.openMediaAccess(ctx) }
         } else {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.clip(RoundedCornerShape(px(20))).clickable(enabled = media.packageName != null) { media.openPlayer(ctx) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(
                 Modifier.size(px(190)).clip(RoundedCornerShape(px(20))).background(pal.accentSoft),
                 contentAlignment = Alignment.Center,
@@ -467,14 +470,27 @@ private fun MediaPanel(media: MediaState, modifier: Modifier) {
 
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(px(48), Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(px(if (media.canSeek) 20 else 48), Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (media.canSeek) SeekButton("−10") { media.seekBy(-10_000) }
             RoundButton(Ic.prev, 88, Color.Transparent, pal.fg, 44) { media.previous() }
             RoundButton(if (media.playing) Ic.pause else Ic.play, 108, pal.accent, pal.onAccent, 46) { media.playPause() }
             RoundButton(Ic.next, 88, Color.Transparent, pal.fg, 44) { media.next() }
+            if (media.canSeek) SeekButton("+10") { media.seekBy(10_000) }
         }
         }
+    }
+}
+
+@Composable
+private fun SeekButton(label: String, onClick: () -> Unit) {
+    val pal = LocalPal.current
+    Box(
+        Modifier.size(px(72)).clip(CircleShape).background(pal.line).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Txt(label, 21, weight = FontWeight.SemiBold, tabular = true, maxLines = 1)
     }
 }
 
@@ -501,28 +517,30 @@ internal fun PillButton(text: String, bg: Color, fg: Color, onClick: () -> Unit)
 // ---------- Shortcuts ----------
 
 @Composable
-private fun Shortcuts(store: Store, apps: List<AppEntry>, onPick: (Int) -> Unit, modifier: Modifier) {
+private fun Shortcuts(store: Store, apps: List<AppEntry>, media: MediaState, onPick: (Int) -> Unit, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(px(20))) {
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(20))) {
-            SlotTile(0, store, apps, onPick, Modifier.weight(1f))
-            SlotTile(1, store, apps, onPick, Modifier.weight(1f))
+            SlotTile(0, store, apps, media, onPick, Modifier.weight(1f))
+            SlotTile(1, store, apps, media, onPick, Modifier.weight(1f))
         }
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(20))) {
-            SlotTile(2, store, apps, onPick, Modifier.weight(1f))
+            SlotTile(2, store, apps, media, onPick, Modifier.weight(1f))
             TileCard("All apps", "Everything else", Ic.grid, null, onClick = { onPick(-1) }, onLong = null, modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun SlotTile(slot: Int, store: Store, apps: List<AppEntry>, onPick: (Int) -> Unit, modifier: Modifier) {
+private fun SlotTile(slot: Int, store: Store, apps: List<AppEntry>, media: MediaState, onPick: (Int) -> Unit, modifier: Modifier) {
     val ctx = LocalContext.current
     val saved = store.tile(slot)
     val chosen = saved?.let { c -> apps.firstOrNull { it.component == c } }
     val auto = if (chosen == null) Apps.findDefault(apps, slot) else null
     val target = chosen ?: auto
+    val autoBrave = slot == 2 && auto != null && auto.component.packageName.startsWith(Apps.BRAVE)
     val sub = when {
         chosen != null -> "Hold to change"
+        slot == 2 && auto != null && !autoBrave -> "YouTube app"
         auto != null -> SLOT_SUBS[slot]
         else -> "Hold to choose an app"
     }
@@ -531,7 +549,13 @@ private fun SlotTile(slot: Int, store: Store, apps: List<AppEntry>, onPick: (Int
         sub = sub,
         icon = SLOT_ICONS[slot],
         appIcon = chosen?.let { Apps.icon(ctx, it.component) },
-        onClick = { if (target == null || !Apps.launch(ctx, target.component)) onPick(slot) },
+        onClick = {
+            if (autoBrave && auto != null) {
+                Apps.openYoutubeInBrave(ctx, auto.component.packageName, alreadyPlaying = media.packageName == auto.component.packageName)
+            } else if (target == null || !Apps.launch(ctx, target.component)) {
+                onPick(slot)
+            }
+        },
         onLong = { onPick(slot) },
         modifier = modifier,
     )

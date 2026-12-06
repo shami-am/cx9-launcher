@@ -101,6 +101,7 @@ object Ic {
     val back = line("back", "M15 18l-6-6 6-6")
     val alert = build("alert", listOf("M12 6v8", "M12 18h0.01"), width = 2.6f)
     val pulse = line("pulse", "M22 12h-4l-3 9L9 3l-3 9H2")
+    val video = line("video", "M4 5h16a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H4a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z", "M10 9.5v5l4.5-2.5z")
     val play = build("play", emptyList(), listOf("M7 4L20 12L7 20Z"))
     val pause = build("pause", emptyList(), listOf("M6 4h4v16h-4z", "M14 4h4v16h-4z"))
     val prev = build("prev", listOf("M5 5v14"), listOf("M19 20L9 12L19 4Z"), width = 2.4f)

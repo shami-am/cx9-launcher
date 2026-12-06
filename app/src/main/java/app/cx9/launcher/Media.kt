@@ -38,6 +38,8 @@ class MediaState(private val ctx: Context) {
         private set
     var duration by mutableLongStateOf(0L)
         private set
+    var canSeek by mutableStateOf(false)
+        private set
 
     private var position0 = 0L
     private var updatedAt = 0L
@@ -116,6 +118,7 @@ class MediaState(private val ctx: Context) {
 
     private fun readState(s: PlaybackState?) {
         playing = s?.state == PlaybackState.STATE_PLAYING
+        canSeek = s != null && (s.actions and PlaybackState.ACTION_SEEK_TO) != 0L
         position0 = s?.position ?: 0L
         updatedAt = s?.lastPositionUpdateTime ?: 0L
         speed = s?.playbackSpeed ?: 1f
@@ -129,6 +132,34 @@ class MediaState(private val ctx: Context) {
 
     fun previous() {
         controller?.transportControls?.skipToPrevious()
+    }
+
+    /** Jumps back or forward by [ms] (videos in Brave, podcasts, and so on). */
+    fun seekBy(ms: Long) {
+        val c = controller ?: return
+        var target = (position(android.os.SystemClock.elapsedRealtime()) + ms).coerceAtLeast(0L)
+        if (duration > 0) target = target.coerceAtMost(duration)
+        c.transportControls.seekTo(target)
+    }
+
+    /** Brings up whichever app is playing. */
+    fun openPlayer(ctx: Context) {
+        try {
+            val pi = controller?.sessionActivity
+            if (pi != null) {
+                pi.send()
+                return
+            }
+        } catch (e: Exception) {
+        }
+        packageName?.let { pkg ->
+            ctx.packageManager.getLaunchIntentForPackage(pkg)?.let {
+                try {
+                    ctx.startActivity(it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: Exception) {
+                }
+            }
+        }
     }
 
     fun next() {

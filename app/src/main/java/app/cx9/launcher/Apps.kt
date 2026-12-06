@@ -3,6 +3,8 @@ package app.cx9.launcher
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.Browser
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -78,6 +80,33 @@ object Apps {
         false
     }
 
+    const val BRAVE = "com.brave.browser"
+
+    /**
+     * Opens YouTube in Brave. If Brave is already playing something, it just comes to the front,
+     * so the video isn't interrupted; otherwise YouTube opens in one tab that later taps reuse.
+     */
+    fun openYoutubeInBrave(ctx: Context, pkg: String, alreadyPlaying: Boolean) {
+        if (!alreadyPlaying) {
+            try {
+                ctx.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://m.youtube.com/"))
+                        .setPackage(pkg)
+                        .putExtra(Browser.EXTRA_APPLICATION_ID, ctx.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                return
+            } catch (e: Exception) {
+            }
+        }
+        ctx.packageManager.getLaunchIntentForPackage(pkg)?.let {
+            try {
+                ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+            }
+        }
+    }
+
     private fun AppEntry.has(vararg words: String) =
         words.any { label.contains(it, ignoreCase = true) || component.packageName.contains(it, ignoreCase = true) }
 
@@ -86,7 +115,9 @@ object Apps {
         0 -> apps.firstOrNull { it.has("tlink") } ?: apps.firstOrNull { it.has("carplay", "zlink", "carlink", "autokit") }
         1 -> apps.firstOrNull { it.component.packageName == "com.google.android.apps.maps" }
             ?: apps.firstOrNull { it.label.equals("Maps", ignoreCase = true) }
-        2 -> apps.firstOrNull { a -> listOf("camera", "avin", "reverse", "rear", "backup").any { a.label.contains(it, ignoreCase = true) } }
+        2 -> apps.firstOrNull { it.component.packageName == BRAVE }
+            ?: apps.firstOrNull { it.component.packageName.startsWith(BRAVE) }
+            ?: apps.firstOrNull { it.component.packageName == "com.google.android.youtube" }
         else -> null
     }
 }
