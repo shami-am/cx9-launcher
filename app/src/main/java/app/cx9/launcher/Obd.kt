@@ -144,6 +144,10 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     private var lastDistanceRead = 0L
     private var lastDistanceOk = 0L
 
+    // Mazda's own odometer request (22 DD01 to the engine computer): null = not tried yet on this connection.
+    private var odoWorks: Boolean? = null
+    private var odoMisses = 0
+
     /** Results of the last "Test odometer & tyres", one line each. */
     val probe = mutableStateListOf<String>()
     var probing by mutableStateOf(false)
@@ -620,6 +624,30 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
                     service.setOdometerFromCar(raw / 10.0)
                 }
             }
+        } else if (odoWorks != false) {
+            val km = readMazdaOdometer()
+            if (km != null) {
+                if (odoWorks != true) log("Odometer read from the car: " + String.format(Locale.US, "%,d km", km))
+                odoWorks = true
+                lastDistanceOk = now
+                service.setOdometerFromCar(km.toDouble())
+            } else if (odoWorks == null && ++odoMisses >= 2) {
+                odoWorks = false
+                log("The car didn't share its odometer")
+            }
+        }
+    }
+
+    /** Asks the engine computer for the odometer (Mazda request 22 DD01), in km. */
+    private suspend fun readMazdaOdometer(): Int? {
+        try {
+            send("ATSH7E0", 1_000)
+            val d = dataAfter(send("22DD01", 1_500), "62DD01") ?: return null
+            if (d.size < 3) return null
+            return (d[0] * 65_536 + d[1] * 256 + d[2]).takeIf { it in 1..2_000_000 }
+        } finally {
+            // Back to asking every module, as normal.
+            send("ATSH7DF", 1_000)
         }
     }
 
@@ -834,6 +862,8 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         } catch (e: Exception) {
         }
         port = null
+        odoWorks = null
+        odoMisses = 0
         lateReply = false
         noPrompt = 0
         silent = 0

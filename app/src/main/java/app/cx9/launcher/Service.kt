@@ -80,6 +80,10 @@ class ServiceStore(ctx: Context) {
     /** What has added distance since the odometer was last entered by hand: "gps", "car", or both. */
     var odoCounted by mutableStateOf<Set<String>>(emptySet())
         private set
+
+    /** True when GPS has added distance since the car last reported its odometer (adapter not connected). */
+    var gpsSinceCar by mutableStateOf(false)
+        private set
     var lastServiceKm by mutableIntStateOf(140_000)
         private set
     var lastServiceAt by mutableLongStateOf(dateOf(2026, 11, 12))
@@ -229,6 +233,7 @@ class ServiceStore(ctx: Context) {
 
     fun setOdometerFromCar(km: Double) {
         odoFromCar = true
+        gpsSinceCar = false
         odo = km
         saveSoon()
     }
@@ -251,6 +256,7 @@ class ServiceStore(ctx: Context) {
 
     /** Where the odometer reading comes from, in a few words. */
     fun odoSourceText(): String = when {
+        odoFromCar && gpsSinceCar -> "From the car + GPS since"
         odoFromCar -> "Read from the car"
         odoCounted.containsAll(listOf("gps", "car")) -> "Your number + GPS and car distance"
         "car" in odoCounted -> "Your number + the car's distance"
@@ -258,10 +264,14 @@ class ServiceStore(ctx: Context) {
         else -> "Your number"
     }
 
+    /** GPS distance while the car's own reading isn't available; the car's number replaces it at the next reading. */
     fun addGpsDistance(km: Double) {
-        if (odoFromCar) return
         odo += km
-        if ("gps" !in odoCounted) odoCounted = odoCounted + "gps"
+        if (odoFromCar) {
+            gpsSinceCar = true
+        } else if ("gps" !in odoCounted) {
+            odoCounted = odoCounted + "gps"
+        }
         saveSoon()
     }
 
@@ -322,6 +332,7 @@ class ServiceStore(ctx: Context) {
             .put("odo", odo)
             .put("odoFromCar", odoFromCar)
             .put("odoCounted", odoCounted.joinToString(","))
+            .put("gpsSinceCar", gpsSinceCar)
             .put("lastServiceKm", lastServiceKm)
             .put("lastServiceAt", lastServiceAt)
             .put("extraOilDoneKm", extraOilDoneKm ?: JSONObject.NULL)
@@ -336,6 +347,7 @@ class ServiceStore(ctx: Context) {
         odo = j.optDouble("odo", odo)
         odoFromCar = j.optBoolean("odoFromCar", false)
         odoCounted = j.optString("odoCounted", "").split(",").filter { it.isNotBlank() }.toSet()
+        gpsSinceCar = j.optBoolean("gpsSinceCar", false)
         lastServiceKm = j.optInt("lastServiceKm", lastServiceKm)
         lastServiceAt = j.optLong("lastServiceAt", lastServiceAt)
         extraOilDoneKm = if (j.isNull("extraOilDoneKm")) null else j.optInt("extraOilDoneKm")
