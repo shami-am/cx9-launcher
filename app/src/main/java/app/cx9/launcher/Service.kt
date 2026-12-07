@@ -80,7 +80,6 @@ class ServiceStore(ctx: Context) {
     /** What has added distance since the odometer was last entered by hand: "gps", "car", or both. */
     var odoCounted by mutableStateOf<Set<String>>(emptySet())
         private set
-        private set
     var lastServiceKm by mutableIntStateOf(140_000)
         private set
     var lastServiceAt by mutableLongStateOf(dateOf(2026, 11, 12))
