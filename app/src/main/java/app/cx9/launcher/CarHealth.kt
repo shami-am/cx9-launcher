@@ -93,18 +93,36 @@ private fun ago(checkedAt: Long): String {
     }
 }
 
-/** The Car page: a Health tab (codes, live data, service) and a Trips & fuel tab. */
+/** The top row shared by the Car health and Trips & fuel pages: Home, the title, then anything extra and the adapter status. */
 @Composable
-fun CarPage(obd: ObdManager, service: ServiceStore, trips: TripStore, tab: Int, onTab: (Int) -> Unit, onBack: () -> Unit) {
-    val ctx = LocalContext.current
+internal fun PageHeader(title: String, obd: ObdManager, onBack: () -> Unit, extra: @Composable () -> Unit = {}) {
     val pal = LocalPal.current
+    Row(Modifier.fillMaxWidth().height(px(64)), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.height(px(64)).panel(18).clickable(onClick = onBack).padding(start = px(18), end = px(28)),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Ic.back, contentDescription = null, tint = pal.fg, modifier = Modifier.size(px(30)))
+            Gap(8)
+            Txt("Home", 22, weight = FontWeight.SemiBold)
+        }
+        Gap(24)
+        Txt(title, 36, weight = FontWeight.SemiBold, maxLines = 1)
+        Spacer(Modifier.weight(1f))
+        extra()
+        Gap(16)
+        StatusChip(obd)
+    }
+}
+
+/** Trouble codes, live engine data and the service schedule. */
+@Composable
+fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
     var confirmService by remember { mutableStateOf(false) }
     var editOdo by remember { mutableStateOf(false) }
-    var confirmReset by remember { mutableStateOf(false) }
-    var addFill by remember { mutableStateOf(false) }
-    var deleteFill by remember { mutableStateOf<FillUp?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -112,9 +130,9 @@ fun CarPage(obd: ObdManager, service: ServiceStore, trips: TripStore, tab: Int, 
             now = System.currentTimeMillis()
         }
     }
-    // Every reading is polled only while the Health tab is showing.
-    DisposableEffect(tab) {
-        obd.detailed = tab == 0
+    // Every reading is polled only while this page is showing.
+    DisposableEffect(Unit) {
+        obd.detailed = true
         onDispose { obd.detailed = false }
     }
 
@@ -125,49 +143,17 @@ fun CarPage(obd: ObdManager, service: ServiceStore, trips: TripStore, tab: Int, 
                 .windowInsetsPadding(WindowInsets.systemBars)
                 .padding(start = px(40), end = px(40), top = px(20), bottom = px(28)),
         ) {
-            Row(Modifier.fillMaxWidth().height(px(64)), verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier.height(px(64)).panel(18).clickable(onClick = onBack).padding(start = px(18), end = px(28)),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Ic.back, contentDescription = null, tint = pal.fg, modifier = Modifier.size(px(30)))
-                    Gap(8)
-                    Txt("Home", 22, weight = FontWeight.SemiBold)
-                }
-                Gap(24)
-                Segmented(
-                    labels = listOf("Health", "Trips & fuel"),
-                    selected = tab,
-                    onSelect = onTab,
-                    height = 52,
-                    font = 21,
-                    pad = 6,
-                    container = Modifier.panel(20),
-                )
-                Spacer(Modifier.weight(1f))
-                StatusChip(obd)
-            }
+            PageHeader("Car health", obd, onBack)
             Gap(24)
-            if (tab == 0) {
-                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
-                    CheckEnginePanel(obd, onClear = { confirmClear = true }, modifier = Modifier.width(px(470)).fillMaxHeight())
-                    LiveDataPanel(obd, Modifier.width(px(680)).fillMaxHeight())
-                    ServicePanel(
-                        service,
-                        now,
-                        onDone = { confirmService = true },
-                        onEditOdo = { editOdo = true },
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                }
-            } else {
-                TripsBody(
-                    trips = trips,
-                    now = now,
-                    onReset = { confirmReset = true },
-                    onAdd = { addFill = true },
-                    onDelete = { deleteFill = it },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
+                CheckEnginePanel(obd, onClear = { confirmClear = true }, modifier = Modifier.width(px(470)).fillMaxHeight())
+                LiveDataPanel(obd, Modifier.width(px(680)).fillMaxHeight())
+                ServicePanel(
+                    service,
+                    now,
+                    onDone = { confirmService = true },
+                    onEditOdo = { editOdo = true },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
         }
@@ -206,37 +192,6 @@ fun CarPage(obd: ObdManager, service: ServiceStore, trips: TripStore, tab: Int, 
             OdometerDialog(service.odo.roundToInt(), onCancel = { editOdo = false }) { km ->
                 editOdo = false
                 service.setOdometerManual(km.toDouble())
-            }
-        }
-        if (confirmReset) {
-            ConfirmDialog(
-                title = "Reset this trip?",
-                body = "Distance, time, fuel and cost since ${fmtDate(trips.since.startedAt)} go back to zero. Your fill-up history isn't affected.",
-                confirm = "Reset",
-                confirmColor = ALERT,
-                onCancel = { confirmReset = false },
-            ) {
-                confirmReset = false
-                trips.resetSince()
-            }
-        }
-        if (addFill) {
-            AddFillUpDialog(trips, service.odo, onCancel = { addFill = false }) { litres, price, full ->
-                addFill = false
-                trips.addFillUp(litres, price, full, service.odo)
-                Toast.makeText(ctx, "Fill-up saved", Toast.LENGTH_SHORT).show()
-            }
-        }
-        deleteFill?.let { f ->
-            ConfirmDialog(
-                title = "Delete this fill-up?",
-                body = "${shortDate(f.at, now)} · ${fmt1(f.litres)} L · SAR ${fmtMoney(f.total)}. This can't be undone.",
-                confirm = "Delete",
-                confirmColor = ALERT,
-                onCancel = { deleteFill = null },
-            ) {
-                deleteFill = null
-                trips.deleteFillUp(f.at)
             }
         }
     }

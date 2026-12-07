@@ -1,5 +1,16 @@
 package app.cx9.launcher
 
+import kotlinx.coroutines.delay
+import android.widget.Toast
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,6 +51,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
@@ -96,7 +108,19 @@ private fun cleanNumber(v: String): String {
 
 /** A number box sized for the 1920×720 layout. */
 @Composable
-internal fun NumField(value: String, onChange: (String) -> Unit, size: Number, modifier: Modifier = Modifier) {
+internal fun NumField(value: String, onChange: (String) -> Unit, size: Number, modifier: Modifier = Modifier) =
+    Field(value, onChange, size, modifier, numeric = true)
+
+/** A text box sized for the 1920×720 layout. */
+@Composable
+internal fun Field(
+    value: String,
+    onChange: (String) -> Unit,
+    size: Number,
+    modifier: Modifier = Modifier,
+    numeric: Boolean = false,
+    placeholder: String = "",
+) {
     val pal = LocalPal.current
     val focus = LocalFocusManager.current
     val src = remember { MutableInteractionSource() }
@@ -104,9 +128,13 @@ internal fun NumField(value: String, onChange: (String) -> Unit, size: Number, m
     val shape = RoundedCornerShape(px(16))
     BasicTextField(
         value = value,
-        onValueChange = { onChange(cleanNumber(it)) },
+        onValueChange = { onChange(if (numeric) cleanNumber(it) else it.take(30)) },
         singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (numeric) KeyboardType.Decimal else KeyboardType.Text,
+            capitalization = if (numeric) KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
+            imeAction = ImeAction.Done,
+        ),
         keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
         textStyle = TextStyle(fontSize = tx(size), fontWeight = FontWeight.SemiBold, color = pal.fg, fontFeatureSettings = "tnum"),
         cursorBrush = SolidColor(pal.accent),
@@ -123,10 +151,28 @@ internal fun NumField(value: String, onChange: (String) -> Unit, size: Number, m
                     .padding(horizontal = px(18)),
                 contentAlignment = Alignment.CenterStart,
             ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) Txt(placeholder, size, pal.fg2.copy(alpha = 0.6f), maxLines = 1)
                 inner()
             }
         },
     )
+}
+
+private fun dur(ms: Long): String {
+    val m = ms / 60_000
+    return if (m < 60) "$m min" else "${m / 60} h ${m % 60} min"
+}
+
+private fun fmtDistance(m: Float): String = when {
+    m < 1_000f -> "${m.roundToInt()} m"
+    m < 100_000f -> String.format(Locale.US, "%.1f km", m / 1_000f)
+    else -> String.format(Locale.US, "%,d km", (m / 1_000f).roundToInt())
+}
+
+private fun stopsText(t: Trip): String = when (t.stops) {
+    0 -> ""
+    1 -> " · 1 stop of ${dur(t.stopMs)}, not counted in driving time"
+    else -> " · ${t.stops} stops (${dur(t.stopMs)}), not counted in driving time"
 }
 
 private fun fmtPrice(v: Double): String = String.format(Locale.US, "%.2f", v)
@@ -169,26 +215,114 @@ private fun fuelNote(trips: TripStore, t: Trip): String {
     }
 }
 
-// ---------- The tab ----------
+// ---------- The page ----------
 
+/** Trip computer and fuel log, opened from its own button on the home screen. */
 @Composable
-fun TripsBody(
-    trips: TripStore,
-    now: Long,
-    onReset: () -> Unit,
-    onAdd: () -> Unit,
-    onDelete: (FillUp) -> Unit,
-    modifier: Modifier,
-) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(px(32))) {
-        TripPanel(trips, now, onReset, Modifier.width(px(600)).fillMaxHeight())
-        FuelPanel(trips, onAdd, Modifier.width(px(540)).fillMaxHeight())
-        FillUpsPanel(trips, now, onDelete, Modifier.weight(1f).fillMaxHeight())
+fun TripsPage(obd: ObdManager, service: ServiceStore, trips: TripStore, speed: SpeedState, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val pal = LocalPal.current
+    var dlg by remember { mutableStateOf<String?>(null) } // "new", "join" or "reset"
+    var addFill by remember { mutableStateOf(false) }
+    var deleteFill by remember { mutableStateOf<FillUp?>(null) }
+    var homesOpen by remember { mutableStateOf(false) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000)
+            now = System.currentTimeMillis()
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .padding(start = px(40), end = px(40), top = px(20), bottom = px(28)),
+        ) {
+            PageHeader("Trips & fuel", obd, onBack) {
+                Row(
+                    Modifier
+                        .height(px(52))
+                        .panel(26)
+                        .clickable { homesOpen = true }
+                        .padding(start = px(18), end = px(24)),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Ic.home, contentDescription = null, tint = pal.fg, modifier = Modifier.size(px(26)))
+                    Gap(10)
+                    Txt("Homes · ${trips.homes.size}", 19, weight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+            Gap(24)
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
+                TripPanel(trips, now, onAction = { dlg = it }, modifier = Modifier.width(px(600)).fillMaxHeight())
+                FuelPanel(trips, onAdd = { addFill = true }, modifier = Modifier.width(px(540)).fillMaxHeight())
+                FillUpsPanel(trips, now, onDelete = { deleteFill = it }, modifier = Modifier.weight(1f).fillMaxHeight())
+            }
+        }
+
+        when (dlg) {
+            "new" -> ConfirmDialog(
+                title = "Start a new drive?",
+                body = "This drive's distance, time, fuel and cost go back to zero. Since reset and your fill-ups aren't affected.",
+                confirm = "New drive",
+                confirmColor = ALERT,
+                onCancel = { dlg = null },
+            ) {
+                dlg = null
+                trips.newDrive()
+            }
+            "join" -> trips.previous?.let { p ->
+                val ended = if (p.endedAt > 0) "ended " + startedText(p.endedAt, now) else "came before this one"
+                ConfirmDialog(
+                    title = "Join with the previous drive?",
+                    body = "Adds the drive that $ended (${fmt1(p.km)} km, ${hm(p.ms)} h) to this one, so they count as a single drive.",
+                    confirm = "Join",
+                    confirmColor = ALERT,
+                    onCancel = { dlg = null },
+                ) {
+                    dlg = null
+                    trips.joinPrevious()
+                }
+            }
+            "reset" -> ConfirmDialog(
+                title = "Reset this trip?",
+                body = "Distance, time, fuel and cost since ${fmtDate(trips.since.startedAt)} go back to zero. Your fill-up history isn't affected.",
+                confirm = "Reset",
+                confirmColor = ALERT,
+                onCancel = { dlg = null },
+            ) {
+                dlg = null
+                trips.resetSince()
+            }
+        }
+        if (addFill) {
+            AddFillUpDialog(trips, service.odo, onCancel = { addFill = false }) { litres, price, full ->
+                addFill = false
+                trips.addFillUp(litres, price, full, service.odo)
+                Toast.makeText(ctx, "Fill-up saved", Toast.LENGTH_SHORT).show()
+            }
+        }
+        deleteFill?.let { f ->
+            ConfirmDialog(
+                title = "Delete this fill-up?",
+                body = "${shortDate(f.at, now)} · ${fmt1(f.litres)} L · SAR ${fmtMoney(f.total)}. This can't be undone.",
+                confirm = "Delete",
+                confirmColor = ALERT,
+                onCancel = { deleteFill = null },
+            ) {
+                deleteFill = null
+                trips.deleteFillUp(f.at)
+            }
+        }
+        if (homesOpen) HomesDialog(trips, speed, onClose = { homesOpen = false })
     }
 }
 
 @Composable
-private fun TripPanel(trips: TripStore, now: Long, onReset: () -> Unit, modifier: Modifier) {
+private fun TripPanel(trips: TripStore, now: Long, onAction: (String) -> Unit, modifier: Modifier) {
     val pal = LocalPal.current
     var seg by remember { mutableIntStateOf(0) }
     val t = if (seg == 0) trips.drive else trips.since
@@ -202,7 +336,12 @@ private fun TripPanel(trips: TripStore, now: Long, onReset: () -> Unit, modifier
         Triple("Consumption", if (litres != null && t.km >= 1) fmt1(litres / t.km * 100) else "—", "L/100 km"),
         Triple("Cost", litres?.let { fmtMoney(it * price) } ?: "—", "SAR"),
     )
-    val note = (if (seg == 0) "Started " + startedText(t.startedAt, now) + "." else "Since " + fmtDate(t.startedAt) + ".") + fuelNote(trips, t)
+    val note = if (seg == 0) {
+        val start = if (now - t.startedAt < 60_000L) "Started just now" else "Started " + startedText(t.startedAt, now)
+        start + stopsText(t) + "." + if (litres == null) fuelNote(trips, t) else ""
+    } else {
+        "Since " + fmtDate(t.startedAt) + "." + fuelNote(trips, t)
+    }
 
     Column(
         modifier.panel().padding(horizontal = px(34), vertical = px(30)),
@@ -227,11 +366,15 @@ private fun TripPanel(trips: TripStore, now: Long, onReset: () -> Unit, modifier
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Txt(note, 16, pal.fg2, lineHeight = 22, maxLines = 3, modifier = Modifier.weight(1f))
-            if (seg == 1) {
-                Gap(16)
-                SmallButton("Reset…", onReset)
+        Column(verticalArrangement = Arrangement.spacedBy(px(12))) {
+            Txt(note, 16, pal.fg2, lineHeight = 22, maxLines = 2)
+            Row(horizontalArrangement = Arrangement.spacedBy(px(12))) {
+                if (seg == 0) {
+                    SmallButton("New drive…") { onAction("new") }
+                    if (trips.previous != null) SmallButton("Join previous…") { onAction("join") }
+                } else {
+                    SmallButton("Reset…") { onAction("reset") }
+                }
             }
         }
     }
@@ -468,5 +611,120 @@ fun AddFillUpDialog(trips: TripStore, odo: Double, onCancel: () -> Unit, onSave:
                 if (ok) onSave(litres!!, price!!, full)
             }
         }
+    }
+}
+
+// ---------- Homes ----------
+
+@Composable
+private fun HomesDialog(trips: TripStore, speed: SpeedState, onClose: () -> Unit) {
+    val pal = LocalPal.current
+    val focus = LocalFocusManager.current
+    var name by remember { mutableStateOf("") }
+    var armed by remember { mutableStateOf<Long?>(null) }
+    val here = speed.position
+    val now = System.currentTimeMillis()
+    val atHome = here?.let { trips.homeAt(it.latitude, it.longitude) }
+    val canAdd = here != null && atHome == null
+
+    // Tapping outside only hides the keyboard.
+    DialogFrame(1000, onDismiss = { focus.clearFocus() }, top = true) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Txt("Homes", 34, weight = FontWeight.SemiBold)
+            PillButton("Done", tileBg(), pal.fg, onClose)
+        }
+        Gap(12)
+        Txt(
+            "Turning the car off at one of your homes ends the drive. Anywhere else, stops of up to 3 hours stay part of the same drive.",
+            19,
+            pal.fg2,
+            lineHeight = 27,
+        )
+        Gap(10)
+        if (trips.homes.isEmpty()) {
+            Txt("No homes yet.", 19, pal.fg2, modifier = Modifier.padding(vertical = px(14)))
+        } else {
+            Column(Modifier.fillMaxWidth().heightIn(max = px(214)).verticalScroll(rememberScrollState())) {
+                trips.homes.forEach { h ->
+                    val where = here?.let {
+                        val m = h.metresTo(it.latitude, it.longitude)
+                        if (m <= HOME_RADIUS_M) " · the car is here" else " · " + fmtDistance(m) + " from here"
+                    } ?: ""
+                    val on = armed == h.id
+                    Row(Modifier.fillMaxWidth().padding(vertical = px(10)), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(px(48)).clip(CircleShape).background(pal.accent.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Ic.home, contentDescription = null, tint = pal.accent, modifier = Modifier.size(px(26)))
+                        }
+                        Gap(18)
+                        Column(Modifier.weight(1f)) {
+                            Txt(h.name, 22, weight = FontWeight.SemiBold, maxLines = 1)
+                            Txt("Saved " + shortDate(h.savedAt, now) + where, 16, pal.fg2, tabular = true, maxLines = 1)
+                        }
+                        Gap(14)
+                        val shape = RoundedCornerShape(px(16))
+                        Box(
+                            Modifier
+                                .height(px(52))
+                                .clip(shape)
+                                .border(2.dp, if (on) ALERT else pal.fg.copy(alpha = 0.18f), shape)
+                                .clickable {
+                                    if (on) {
+                                        trips.removeHome(h.id)
+                                        armed = null
+                                    } else {
+                                        armed = h.id
+                                    }
+                                }
+                                .padding(horizontal = px(22)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Txt(if (on) "Remove?" else "Remove", 18, if (on) ALERT_TEXT else pal.fg, FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(pal.line))
+                }
+            }
+        }
+        Gap(16)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.weight(1f)) {
+                Txt("Name for where the car is parked now", 17, pal.fg2, maxLines = 1)
+                Gap(8)
+                Field(name, { name = it }, 26, Modifier.fillMaxWidth(), placeholder = "e.g. Parents' home")
+            }
+            Gap(14)
+            Row(
+                Modifier
+                    .height(px(68))
+                    .clip(RoundedCornerShape(px(18)))
+                    .background(if (canAdd) pal.accent else tileBg())
+                    .clickable(enabled = canAdd) {
+                        val p = speed.position ?: return@clickable
+                        trips.addHome(name, p.latitude, p.longitude)
+                        name = ""
+                        focus.clearFocus()
+                    }
+                    .padding(horizontal = px(30)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Ic.plus, contentDescription = null, tint = if (canAdd) pal.onAccent else pal.fg2, modifier = Modifier.size(px(26)))
+                Gap(10)
+                Txt("Add this spot", 22, if (canAdd) pal.onAccent else pal.fg2, FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+        Gap(12)
+        Txt(
+            when {
+                here == null -> "Waiting for a GPS fix to know where the car is…"
+                atHome != null -> "The car is at ${atHome.name} already."
+                else -> "Save a home while the car is parked there. Each home covers about 300 m around the spot, so a different parking space still counts."
+            },
+            16,
+            pal.fg2,
+            lineHeight = 22,
+        )
     }
 }

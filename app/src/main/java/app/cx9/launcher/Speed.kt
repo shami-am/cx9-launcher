@@ -17,6 +17,11 @@ class SpeedState(ctx: Context, private val onDistanceKm: (Double) -> Unit = {}) 
     var kmh by mutableStateOf<Int?>(null)
         private set
 
+    /** Where the car is: the last accurate GPS fix (within 50 m). */
+    var position by mutableStateOf<Location?>(null)
+        private set
+    private var positionAt = 0L
+
     private var lastFixAt = 0L
     private var lastMovingAt = 0L
     private val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -26,6 +31,10 @@ class SpeedState(ctx: Context, private val onDistanceKm: (Double) -> Unit = {}) 
         override fun onLocationChanged(location: Location) {
             val t = SystemClock.elapsedRealtime()
             lastFixAt = t
+            if (location.hasAccuracy() && location.accuracy <= 50f) {
+                position = location
+                positionAt = t
+            }
             val v = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt() else null
             kmh = if (v != null && v < 3) 0 else v
             if ((kmh ?: 0) >= 5) lastMovingAt = t
@@ -62,6 +71,9 @@ class SpeedState(ctx: Context, private val onDistanceKm: (Double) -> Unit = {}) 
         kmh = null
         prev = null
     }
+
+    /** The accurate position, if it's less than 10 seconds old. */
+    fun freshPosition(): Location? = position?.takeIf { SystemClock.elapsedRealtime() - positionAt < 10_000 }
 
     /** True when the last GPS fix is recent. */
     fun fresh(): Boolean = kmh != null && SystemClock.elapsedRealtime() - lastFixAt < 3_000

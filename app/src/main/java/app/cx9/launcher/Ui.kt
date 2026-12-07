@@ -202,19 +202,19 @@ fun LauncherApp(
 
     var showCustom by remember { mutableStateOf(false) }
     var drawer by remember { mutableStateOf<Int?>(null) }
-    var carPage by remember { mutableStateOf(false) }
-    var carTab by remember { mutableIntStateOf(0) }
+    // Full pages opened from the bottom bar: "car" (Car health) or "trips" (Trips & fuel).
+    var page by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(homeTick) {
         showCustom = false
         drawer = null
-        carPage = false
+        page = null
     }
-    BackHandler(enabled = showCustom || drawer != null || carPage) {
+    BackHandler(enabled = showCustom || drawer != null || page != null) {
         if (showCustom || drawer != null) {
             showCustom = false
             drawer = null
         } else {
-            carPage = false
+            page = null
         }
     }
 
@@ -229,8 +229,10 @@ fun LauncherApp(
             }
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = store.dim / 100f)))
 
-            if (carPage) {
-                CarPage(obd, service, trips, carTab, onTab = { carTab = it }, onBack = { carPage = false })
+            if (page == "car") {
+                CarHealthPage(obd, service, onBack = { page = null })
+            } else if (page == "trips") {
+                TripsPage(obd, service, trips, speed, onBack = { page = null })
             } else Column(
                 Modifier
                     .fillMaxSize()
@@ -248,7 +250,8 @@ fun LauncherApp(
                     media = media,
                     obd = obd,
                     service = service,
-                    onCarHealth = { carPage = true },
+                    onCarHealth = { page = "car" },
+                    onTrips = { page = "trips" },
                     apps = apps,
                     resumeTick = resumeTick,
                     customOpen = showCustom,
@@ -605,6 +608,7 @@ private fun BottomBar(
     obd: ObdManager,
     service: ServiceStore,
     onCarHealth: () -> Unit,
+    onTrips: () -> Unit,
     apps: List<AppEntry>,
     resumeTick: Int,
     customOpen: Boolean,
@@ -644,6 +648,7 @@ private fun BottomBar(
                 badgeColor = if (codeCount > 0) Color(0xFFE5484D) else Color(0xFFF5A524),
                 onClick = onCarHealth,
             )
+            Quick(Ic.fuel, "Trips & fuel", false, onClick = onTrips)
             // The screen sets its own backlight, so this opens the screen's own brightness control.
             Quick(Ic.sun, "Brightness", false, onLong = { Sys.openDisplaySettings(ctx) }) {
                 Sys.openBrightness(ctx)

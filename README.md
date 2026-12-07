@@ -14,17 +14,21 @@ It replaces the stock home screen only. TLink, the car settings app and everythi
 
 Settings → Apps → Default apps → Home app, then pick the original one. Or uninstall CX-9 Home.
 
-## Car page
+## Car health, and Trips & fuel
 
-Tap **Car health** on the bottom bar.
+Both have their own button on the home screen's bottom bar.
 
-- **Health**: trouble codes, live engine data and the service schedule. Needs a USB ELM327 OBD adapter for the codes and live data.
+- **Car health**: trouble codes, live engine data and the service schedule. Needs a USB ELM327 OBD adapter for the codes and live data.
 - **Trips & fuel**: a trip computer (this drive, and since your last reset) and a fuel log with prices for 91, 95 and 98.
   Distance comes from GPS. Fuel comes from the OBD adapter's engine data and is corrected by your full-tank fill-ups;
-  without the adapter it's estimated from your fill-up average. A new drive starts after 10 minutes without driving.
+  without the adapter it's estimated from your fill-up average.
   Trips keep recording while TLink, Maps or Brave is on screen (you'll see a small "Recording trips" notification).
 
-Service history, trips and fill-ups are backed up to `Downloads/CX9 Home/backup.json` and restored after a reinstall.
+**When a drive ends:** stops of up to 3 hours stay part of the same drive (fuel, prayer, food), and turning the car off
+at one of your saved **Homes** ends it. Save a home from the Trips & fuel page while the car is parked there; you can save
+several. **New drive…** starts one yourself, and **Join previous…** merges a drive that was split.
+
+Service history, trips, fill-ups and homes are backed up to `Downloads/CX9 Home/backup.json` and restored after a reinstall.
 
 ## Tips
 

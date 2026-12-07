@@ -1,6 +1,7 @@
 package app.cx9.launcher
 
 import android.content.Context
+import android.location.Location
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -14,6 +15,7 @@ import java.util.Locale
  * One trip counter.
  * [raw] is fuel measured from engine data before the fill-up correction;
  * [kmNoFuel] is distance driven while no engine data was coming in (estimated from the fill-up average instead).
+ * [stops] and [stopMs] are breaks within the drive (not counted in driving time); [endedAt] is set once a drive is over.
  */
 data class Trip(
     val startedAt: Long,
@@ -21,13 +23,21 @@ data class Trip(
     val ms: Long = 0L,
     val raw: Double = 0.0,
     val kmNoFuel: Double = 0.0,
+    val stops: Int = 0,
+    val stopMs: Long = 0L,
+    val endedAt: Long = 0L,
 ) {
+    val isEmpty: Boolean get() = km < 0.1 && ms < 60_000L
+
     fun toJson(): JSONObject = JSONObject()
         .put("startedAt", startedAt)
         .put("km", km)
         .put("ms", ms)
         .put("raw", raw)
         .put("kmNoFuel", kmNoFuel)
+        .put("stops", stops)
+        .put("stopMs", stopMs)
+        .put("endedAt", endedAt)
 
     companion object {
         fun from(j: JSONObject?, fallbackStart: Long): Trip {
@@ -38,9 +48,28 @@ data class Trip(
                 ms = j.optLong("ms", 0L),
                 raw = j.optDouble("raw", 0.0),
                 kmNoFuel = j.optDouble("kmNoFuel", 0.0),
+                stops = j.optInt("stops", 0),
+                stopMs = j.optLong("stopMs", 0L),
+                endedAt = j.optLong("endedAt", 0L),
             )
         }
     }
+}
+
+/** A place where parking ends the drive. */
+data class Home(val id: Long, val name: String, val lat: Double, val lon: Double, val savedAt: Long) {
+    fun metresTo(lat2: Double, lon2: Double): Float {
+        val out = FloatArray(1)
+        Location.distanceBetween(lat, lon, lat2, lon2, out)
+        return out[0]
+    }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("name", name)
+        .put("lat", lat)
+        .put("lon", lon)
+        .put("savedAt", savedAt)
 }
 
 /**
@@ -72,6 +101,12 @@ object Fuel {
     val defaultPrices = mapOf("91" to 2.18, "95" to 2.33, "98" to 5.09)
 }
 
+/** Stops shorter than this stay part of the drive. */
+const val STOP_LIMIT = 3 * 60 * 60_000L
+
+/** How close to a saved home counts as being at home. */
+const val HOME_RADIUS_M = 300f
+
 fun fmt1(v: Double): String = String.format(Locale.US, "%,.1f", v)
 fun fmtMoney(v: Double): String = String.format(Locale.US, "%,.2f", v)
 
@@ -96,6 +131,13 @@ class TripStore(ctx: Context) {
     /** Newest first. */
     val fillUps = mutableStateListOf<FillUp>()
 
+    /** Places where turning the car off ends the drive. */
+    val homes = mutableStateListOf<Home>()
+
+    /** The drive before this one, so a wrongly split drive can be joined back. */
+    var previous by mutableStateOf<Trip?>(null)
+        private set
+
     /** Called after a change worth backing up (a fill-up, a reset). */
     var onChanged: () -> Unit = {}
 
@@ -105,6 +147,10 @@ class TripStore(ctx: Context) {
     private var segKmNoFuel = 0.0
 
     private var lastActiveWall = 0L
+    private var lastOnWall = 0L
+    private var lastLat: Double? = null
+    private var lastLon: Double? = null
+    private var endedAtHome = false
     private var lastTickEl = 0L
     private var lastMoveEl = 0L
     private var lastFuelEl = 0L
@@ -130,16 +176,38 @@ class TripStore(ctx: Context) {
     // ---------- Live updates (GPS, adapter, 1-second ticker) ----------
 
     /**
-     * Called every second. A new "This drive" starts when the car starts being used again
-     * after more than 10 minutes without driving or the engine running.
+     * Called every second with the screen state and, when GPS has an accurate fix, where the car is.
+     * Stops of up to 3 hours stay part of the drive; turning the car off at a home ends it.
      */
-    fun tick(interactive: Boolean, engineRunning: Boolean, moving: Boolean) {
+    fun tick(interactive: Boolean, engineRunning: Boolean, moving: Boolean, lat: Double?, lon: Double?) {
         val el = SystemClock.elapsedRealtime()
+        val wall = System.currentTimeMillis()
+        var justOff = false
         synchronized(lock) {
             if (!interactive) {
+                // The car was just switched off: save now, in case the screen goes into deep sleep.
+                justOff = lastTickEl != 0L
                 lastTickEl = 0L
-                return
+            } else {
+                // Back on after the screen was off for over a minute: was the car switched off at a home?
+                if (lastOnWall != 0L && wall - lastOnWall > 60_000L) {
+                    val la = lastLat
+                    val lo = lastLon
+                    if (la != null && lo != null && homeAt(la, lo) != null) endedAtHome = true
+                }
+                lastOnWall = wall
+                if (lat != null && lon != null) {
+                    lastLat = lat
+                    lastLon = lon
+                }
+                running(el, engineRunning, moving)
             }
+        }
+        if (justOff) save() else saveSoon()
+    }
+
+    private fun running(el: Long, engineRunning: Boolean, moving: Boolean) {
+        run {
             if (moving) lastMoveEl = el
             val dt = if (lastTickEl == 0L) 0L else (el - lastTickEl).coerceIn(0L, 5_000L)
             lastTickEl = el
@@ -153,7 +221,6 @@ class TripStore(ctx: Context) {
                 }
             }
         }
-        saveSoon()
     }
 
     fun addGpsKm(km: Double) {
@@ -195,12 +262,76 @@ class TripStore(ctx: Context) {
         }
     }
 
+    /** Called whenever the car is being driven. Decides whether this continues the drive or starts a new one. */
     private fun touch() {
         val wall = System.currentTimeMillis()
-        if (lastActiveWall == 0L || wall - lastActiveWall > 10 * 60_000L) {
-            drive = Trip(wall)
+        val gap = wall - lastActiveWall
+        when {
+            lastActiveWall == 0L -> drive = Trip(wall)
+            drive.isEmpty && gap > 60_000L -> drive = Trip(wall) // Nothing driven yet (e.g. after New drive): start the clock now.
+            endedAtHome || gap > STOP_LIMIT -> startNew(wall)
+            gap >= 3 * 60_000L -> drive = drive.copy(stops = drive.stops + 1, stopMs = drive.stopMs + gap)
         }
+        endedAtHome = false
         lastActiveWall = wall
+    }
+
+    private fun startNew(wall: Long) {
+        val d = drive
+        if (!d.isEmpty) previous = d.copy(endedAt = if (lastActiveWall != 0L) lastActiveWall else wall)
+        drive = Trip(wall)
+    }
+
+    fun homeAt(lat: Double, lon: Double): Home? = homes.firstOrNull { it.metresTo(lat, lon) <= HOME_RADIUS_M }
+
+    // ---------- Drive and home changes ----------
+
+    fun newDrive() {
+        synchronized(lock) {
+            val wall = System.currentTimeMillis()
+            startNew(wall)
+            lastActiveWall = wall
+            endedAtHome = false
+        }
+        save()
+        onChanged()
+    }
+
+    /** Joins the previous drive to this one, as if the drive had never been split. */
+    fun joinPrevious() {
+        synchronized(lock) {
+            val p = previous ?: return
+            val d = drive
+            val gap = if (p.endedAt > 0) (d.startedAt - p.endedAt).coerceAtLeast(0L) else 0L
+            val counted = gap >= 60_000L
+            drive = Trip(
+                startedAt = p.startedAt,
+                km = p.km + d.km,
+                ms = p.ms + d.ms,
+                raw = p.raw + d.raw,
+                kmNoFuel = p.kmNoFuel + d.kmNoFuel,
+                stops = p.stops + d.stops + if (counted) 1 else 0,
+                stopMs = p.stopMs + d.stopMs + if (counted) gap else 0L,
+            )
+            previous = null
+        }
+        save()
+        onChanged()
+    }
+
+    fun addHome(name: String, lat: Double, lon: Double) {
+        val now = System.currentTimeMillis()
+        val clean = name.trim().ifEmpty { "Home ${homes.size + 1}" }
+        homes.add(Home(now, clean, lat, lon, now))
+        fresh = false
+        save()
+        onChanged()
+    }
+
+    fun removeHome(id: Long) {
+        homes.removeAll { it.id == id }
+        save()
+        onChanged()
     }
 
     // ---------- Results ----------
@@ -364,7 +495,16 @@ class TripStore(ctx: Context) {
             .put("segKm", segKm)
             .put("segKmNoFuel", segKmNoFuel)
             .put("lastActive", lastActiveWall)
+            .put("lastOn", lastOnWall)
+            .put("endedAtHome", endedAtHome)
             .put("fillUps", fills)
+            .put("homes", JSONArray().also { a -> homes.forEach { a.put(it.toJson()) } })
+            .also { j ->
+                previous?.let { j.put("previous", it.toJson()) }
+                val la = lastLat
+                val lo = lastLon
+                if (la != null && lo != null) j.put("lastLat", la).put("lastLon", lo)
+            }
     }
 
     private fun load(j: JSONObject) {
@@ -378,6 +518,18 @@ class TripStore(ctx: Context) {
         segKm = j.optDouble("segKm", 0.0)
         segKmNoFuel = j.optDouble("segKmNoFuel", 0.0)
         lastActiveWall = j.optLong("lastActive", 0L)
+        lastOnWall = j.optLong("lastOn", 0L)
+        endedAtHome = j.optBoolean("endedAtHome", false)
+        previous = j.optJSONObject("previous")?.let { Trip.from(it, now) }
+        lastLat = if (j.has("lastLat")) j.optDouble("lastLat") else null
+        lastLon = if (j.has("lastLon")) j.optDouble("lastLon") else null
+        homes.clear()
+        j.optJSONArray("homes")?.let { a ->
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                homes.add(Home(o.getLong("id"), o.getString("name"), o.getDouble("lat"), o.getDouble("lon"), o.optLong("savedAt", 0L)))
+            }
+        }
         fillUps.clear()
         val a = j.optJSONArray("fillUps")
         val list = mutableListOf<FillUp>()

@@ -53,7 +53,8 @@ object Car {
             while (true) {
                 val gps = if (speed.fresh()) speed.kmh else null
                 val moving = (gps ?: obd.carSpeed() ?: 0) >= 5
-                trips.tick(power.isInteractive, obd.engineRunning(), moving)
+                val pos = speed.freshPosition()
+                trips.tick(power.isInteractive, obd.engineRunning(), moving, pos?.latitude, pos?.longitude)
                 delay(1_000L)
             }
         }
