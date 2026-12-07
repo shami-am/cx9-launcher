@@ -691,15 +691,23 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
             val psi = listOf("2A05", "2A06", "2A07", "2A08").mapIndexed { i, did ->
                 val r = send("22$did", 2_000)
                 val d = dataAfter(r, "62$did")
-                "Tyre ${i + 1}: " + (d?.getOrNull(0)?.let { String.format(Locale.US, "%.1f psi", it * 1.373 * 0.145037738) } ?: "no answer (${hex(r)})")
+                "Tyre ${i + 1}: " + (d?.getOrNull(0)?.let { String.format(Locale.US, "%.1f psi", it * 1.373 * 0.145037738) } ?: "no answer") + " (${hex(r)})"
             }
-            report("Tyre pressures · " + psi.joinToString(" · "))
+            report("Tyre pressures from the cluster · " + psi.joinToString(" · "))
             val temps = listOf("2A0A", "2A0B", "2A0C", "2A0D").mapIndexed { i, did ->
                 val r = send("22$did", 2_000)
                 val d = dataAfter(r, "62$did")
                 "Tyre ${i + 1}: " + (d?.getOrNull(0)?.let { "${it - 50} °C" } ?: "no answer")
             }
-            report("Tyre temperatures · " + temps.joinToString(" · "))
+            report("Tyre temperatures from the cluster · " + temps.joinToString(" · "))
+            // The tyre data may live in another module: ask a few others for tyre 1.
+            val others = listOf("726" to "72E", "731" to "739", "751" to "759", "760" to "768").map { (tx, rx) ->
+                send("ATSH$tx", 1_000)
+                send("ATCRA$rx", 1_000)
+                val r = send("222A05", 1_500)
+                "$tx: " + hex(r)
+            }
+            report("Tyre 1 from other modules · " + others.joinToString(" · "))
             // Odometer candidates: the cluster, then the engine computer.
             for ((tx, rx, name) in listOf(Triple("720", "728", "Instrument cluster"), Triple("7E0", "7E8", "Engine computer"))) {
                 send("ATSH$tx", 1_000)
