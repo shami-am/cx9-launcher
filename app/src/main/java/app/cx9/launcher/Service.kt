@@ -224,13 +224,6 @@ class ServiceStore(ctx: Context) {
         changed()
     }
 
-    fun setOdometerManual(km: Double) {
-        odo = km
-        odoFromCar = false
-        odoCounted = emptySet()
-        changed()
-    }
-
     fun setOdometerFromCar(km: Double) {
         odoFromCar = true
         gpsSinceCar = false
@@ -258,10 +251,8 @@ class ServiceStore(ctx: Context) {
     fun odoSourceText(): String = when {
         odoFromCar && gpsSinceCar -> "From the car + GPS since"
         odoFromCar -> "Read from the car"
-        odoCounted.containsAll(listOf("gps", "car")) -> "Your number + GPS and car distance"
-        "car" in odoCounted -> "Your number + the car's distance"
-        "gps" in odoCounted -> "Your number + GPS distance"
-        else -> "Your number"
+        "gps" in odoCounted -> "Not read from the car yet · counted with GPS"
+        else -> "Not read from the car yet"
     }
 
     /** GPS distance while the car's own reading isn't available; the car's number replaces it at the next reading. */

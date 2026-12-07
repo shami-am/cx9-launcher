@@ -300,7 +300,7 @@ fun TripsPage(obd: ObdManager, service: ServiceStore, trips: TripStore, speed: S
             }
         }
         if (addFill) {
-            AddFillUpDialog(trips, service.odo, onCancel = { addFill = false }) { litres, price, full ->
+            AddFillUpDialog(trips, service.odo, service.odoFromCar, onCancel = { addFill = false }) { litres, price, full ->
                 addFill = false
                 trips.addFillUp(litres, price, full, service.odo)
                 Toast.makeText(ctx, "Fill-up saved", Toast.LENGTH_SHORT).show()
@@ -536,7 +536,7 @@ private fun SummaryBox(label: String, prefix: String?, value: String, unit: Stri
 // ---------- Add fill-up ----------
 
 @Composable
-fun AddFillUpDialog(trips: TripStore, odo: Double, onCancel: () -> Unit, onSave: (litres: Double, price: Double, full: Boolean) -> Unit) {
+fun AddFillUpDialog(trips: TripStore, odo: Double, odoFromCar: Boolean, onCancel: () -> Unit, onSave: (litres: Double, price: Double, full: Boolean) -> Unit) {
     val pal = LocalPal.current
     val focus = LocalFocusManager.current
     var litresText by remember { mutableStateOf("") }
@@ -574,7 +574,7 @@ fun AddFillUpDialog(trips: TripStore, odo: Double, onCancel: () -> Unit, onSave:
             Row(Modifier.weight(1f)) {
                 Txt("Odometer ", 18, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
                 Txt(fmtKm(odo.roundToInt()), 24, weight = FontWeight.SemiBold, tabular = true, maxLines = 1, modifier = Modifier.alignByBaseline())
-                Txt(" · taken from the app", 18, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
+                Txt(if (odoFromCar) " · from the car" else " · counted by the app", 18, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
             }
             Gap(18)
             val shape = RoundedCornerShape(px(16))

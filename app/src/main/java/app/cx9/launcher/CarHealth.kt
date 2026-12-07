@@ -32,11 +32,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -51,9 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -128,7 +123,6 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
     var confirmService by remember { mutableStateOf(false) }
-    var editOdo by remember { mutableStateOf(false) }
     var adapterOpen by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -159,7 +153,6 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
                     service,
                     now,
                     onDone = { confirmService = true },
-                    onEditOdo = { editOdo = true },
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
@@ -193,12 +186,6 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
             ) {
                 confirmService = false
                 service.markServiceDone(System.currentTimeMillis())
-            }
-        }
-        if (editOdo) {
-            OdometerDialog(service.odo.roundToInt(), onCancel = { editOdo = false }) { km ->
-                editOdo = false
-                service.setOdometerManual(km.toDouble())
             }
         }
         if (adapterOpen) AdapterDialog(obd, onClose = { adapterOpen = false })
@@ -553,7 +540,7 @@ private fun TrimBar(label: String, v: Double?) {
 // ---------- Service ----------
 
 @Composable
-private fun ServicePanel(service: ServiceStore, now: Long, onDone: () -> Unit, onEditOdo: () -> Unit, modifier: Modifier) {
+private fun ServicePanel(service: ServiceStore, now: Long, onDone: () -> Unit, modifier: Modifier) {
     val pal = LocalPal.current
     val nextKm = service.nextKm
     val left = service.kmToNext
@@ -571,16 +558,12 @@ private fun ServicePanel(service: ServiceStore, now: Long, onDone: () -> Unit, o
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             SectionLabel("Service")
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(horizontalAlignment = Alignment.End) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Txt("Odometer ", 17, pal.fg2, maxLines = 1)
-                        Txt(fmtKm(service.odo.roundToInt()), 22, weight = FontWeight.SemiBold, tabular = true, maxLines = 1)
-                    }
-                    Txt(service.odoSourceText(), 14, pal.fg2, maxLines = 1)
+            Column(horizontalAlignment = Alignment.End) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt("Odometer ", 17, pal.fg2, maxLines = 1)
+                    Txt(fmtKm(service.odo.roundToInt()), 22, weight = FontWeight.SemiBold, tabular = true, maxLines = 1)
                 }
-                Gap(14)
-                SmallButton("Update", onEditOdo)
+                Txt(service.odoSourceText(), 14, pal.fg2, maxLines = 1)
             }
         }
 
@@ -707,46 +690,6 @@ internal fun ConfirmDialog(title: String, body: String, confirm: String, confirm
             PillButton("Cancel", tileBg(), pal.fg, onCancel)
             Gap(16)
             PillButton(confirm, confirmColor, Color.White, onConfirm)
-        }
-    }
-}
-
-@Composable
-private fun OdometerDialog(current: Int, onCancel: () -> Unit, onSave: (Int) -> Unit) {
-    val pal = LocalPal.current
-    var text by remember { mutableStateOf(current.toString()) }
-    DialogFrame(700, onCancel) {
-        Txt("Update odometer", 34, weight = FontWeight.SemiBold)
-        Gap(18)
-        Txt("Enter the reading from the instrument cluster. After this, the app adds the distance you drive.", 19, pal.fg2, lineHeight = 27)
-        Gap(18)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { v -> text = v.filter { it.isDigit() }.take(7) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                textStyle = TextStyle(fontSize = tx(32), fontWeight = FontWeight.SemiBold, color = pal.fg),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = pal.accent,
-                    unfocusedBorderColor = pal.line,
-                    cursorColor = pal.accent,
-                    focusedTextColor = pal.fg,
-                    unfocusedTextColor = pal.fg,
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            Gap(14)
-            Txt("km", 24, pal.fg2)
-        }
-        Gap(26)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            PillButton("Cancel", tileBg(), pal.fg, onCancel)
-            Gap(16)
-            PillButton("Save", pal.accent, pal.onAccent) {
-                val km = text.toIntOrNull()
-                if (km != null && km > 0) onSave(km) else onCancel()
-            }
         }
     }
 }
