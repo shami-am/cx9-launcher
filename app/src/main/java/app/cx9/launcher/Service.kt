@@ -76,6 +76,11 @@ class ServiceStore(ctx: Context) {
         private set
     var odoFromCar by mutableStateOf(false)
         private set
+
+    /** What has added distance since the odometer was last entered by hand: "gps", "car", or both. */
+    var odoCounted by mutableStateOf<Set<String>>(emptySet())
+        private set
+        private set
     var lastServiceKm by mutableIntStateOf(140_000)
         private set
     var lastServiceAt by mutableLongStateOf(dateOf(2026, 11, 12))
@@ -219,6 +224,7 @@ class ServiceStore(ctx: Context) {
     fun setOdometerManual(km: Double) {
         odo = km
         odoFromCar = false
+        odoCounted = emptySet()
         changed()
     }
 
@@ -228,17 +234,35 @@ class ServiceStore(ctx: Context) {
         saveSoon()
     }
 
-    /** Distance from the car's "since codes were cleared" counter; only the increase is added. */
-    fun addCarDistance(counterKm: Int) {
+    /**
+     * Distance from the car's "since codes were cleared" counter; only the increase is added.
+     * [continuous] is false when the counter wasn't read for a while (GPS counted that stretch instead).
+     */
+    fun addCarDistance(counterKm: Int, continuous: Boolean) {
         val last = lastCarDistance
-        if (last != null && counterKm >= last && counterKm - last < 3_000) odo += (counterKm - last)
+        if (continuous && last != null && counterKm >= last && counterKm - last < 3_000 && !odoFromCar) {
+            if (counterKm > last) {
+                odo += (counterKm - last)
+                if ("car" !in odoCounted) odoCounted = odoCounted + "car"
+            }
+        }
         lastCarDistance = counterKm
         saveSoon()
+    }
+
+    /** Where the odometer reading comes from, in a few words. */
+    fun odoSourceText(): String = when {
+        odoFromCar -> "Read from the car"
+        odoCounted.containsAll(listOf("gps", "car")) -> "Your number + GPS and car distance"
+        "car" in odoCounted -> "Your number + the car's distance"
+        "gps" in odoCounted -> "Your number + GPS distance"
+        else -> "Your number"
     }
 
     fun addGpsDistance(km: Double) {
         if (odoFromCar) return
         odo += km
+        if ("gps" !in odoCounted) odoCounted = odoCounted + "gps"
         saveSoon()
     }
 
@@ -298,6 +322,7 @@ class ServiceStore(ctx: Context) {
             .put("version", 1)
             .put("odo", odo)
             .put("odoFromCar", odoFromCar)
+            .put("odoCounted", odoCounted.joinToString(","))
             .put("lastServiceKm", lastServiceKm)
             .put("lastServiceAt", lastServiceAt)
             .put("extraOilDoneKm", extraOilDoneKm ?: JSONObject.NULL)
@@ -311,6 +336,7 @@ class ServiceStore(ctx: Context) {
     private fun load(j: JSONObject) {
         odo = j.optDouble("odo", odo)
         odoFromCar = j.optBoolean("odoFromCar", false)
+        odoCounted = j.optString("odoCounted", "").split(",").filter { it.isNotBlank() }.toSet()
         lastServiceKm = j.optInt("lastServiceKm", lastServiceKm)
         lastServiceAt = j.optLong("lastServiceAt", lastServiceAt)
         extraOilDoneKm = if (j.isNull("extraOilDoneKm")) null else j.optInt("extraOilDoneKm")

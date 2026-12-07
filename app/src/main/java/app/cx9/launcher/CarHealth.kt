@@ -267,19 +267,35 @@ internal fun AdapterDialog(obd: ObdManager, onClose: () -> Unit) {
         Gap(12)
         Txt("USB devices the screen sees: " + obd.usbSeen, 17, pal.fg2, maxLines = 1)
         Gap(12)
-        Txt("What happened (newest first)", 17, pal.fg2)
+        var tab by remember { mutableStateOf(0) }
+        LaunchedEffect(obd.probing) { if (obd.probing) tab = 1 }
+        Segmented(listOf("What happened", "Test results"), tab, { tab = it }, height = 44, font = 16, pad = 4)
         Gap(8)
         Column(
             Modifier
                 .fillMaxWidth()
-                .height(px(190))
+                .height(px(172))
                 .clip(RoundedCornerShape(px(18)))
                 .background(tileBg())
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = px(18), vertical = px(12)),
         ) {
-            if (obd.events.isEmpty()) Txt("Nothing yet.", 17, pal.fg2)
-            obd.events.asReversed().forEach { Txt(it, 17, tabular = true, maxLines = 1) }
+            if (tab == 0) {
+                if (obd.events.isEmpty()) Txt("Nothing yet.", 17, pal.fg2)
+                obd.events.asReversed().forEach { Txt(it, 17, tabular = true, maxLines = 1) }
+            } else {
+                when {
+                    obd.probing && obd.probe.isEmpty() -> Txt("Asking the car…", 17, pal.fg2)
+                    obd.probe.isEmpty() -> Txt(
+                        "Tap Test odometer & tyres with the ignition on to see whether your car reports its odometer and tyre pressures.",
+                        17,
+                        pal.fg2,
+                        lineHeight = 24,
+                    )
+                }
+                obd.probe.forEach { Txt(it, 17, tabular = true, lineHeight = 24) }
+                if (obd.probing && obd.probe.isNotEmpty()) Txt("Asking the car…", 17, pal.fg2)
+            }
         }
         Gap(18)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -287,6 +303,9 @@ internal fun AdapterDialog(obd: ObdManager, onClose: () -> Unit) {
                 PillButton("Allow USB access", tileBg(), pal.fg) { obd.askPermissionAgain() }
                 Gap(16)
             }
+            val canTest = obd.status == ObdStatus.Connected && !obd.probing
+            PillButton("Test odometer & tyres", tileBg(), if (canTest) pal.fg else pal.fg2) { if (canTest) obd.runProbe() }
+            Gap(16)
             PillButton("Reconnect", pal.accent, pal.onAccent) { obd.reconnectNow() }
         }
     }
@@ -565,8 +584,13 @@ private fun ServicePanel(service: ServiceStore, now: Long, onDone: () -> Unit, o
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             SectionLabel("Service")
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Txt("Odometer ", 17, pal.fg2, maxLines = 1)
-                Txt(fmtKm(service.odo.roundToInt()), 22, weight = FontWeight.SemiBold, tabular = true, maxLines = 1)
+                Column(horizontalAlignment = Alignment.End) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Txt("Odometer ", 17, pal.fg2, maxLines = 1)
+                        Txt(fmtKm(service.odo.roundToInt()), 22, weight = FontWeight.SemiBold, tabular = true, maxLines = 1)
+                    }
+                    Txt(service.odoSourceText(), 14, pal.fg2, maxLines = 1)
+                }
                 Gap(14)
                 SmallButton("Update", onEditOdo)
             }

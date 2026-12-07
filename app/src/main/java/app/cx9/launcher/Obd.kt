@@ -142,6 +142,15 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     private var lastSpeedAt = 0L
     private var lastMovingAt = 0L
     private var lastDistanceRead = 0L
+    private var lastDistanceOk = 0L
+
+    /** Results of the last "Test odometer & tyres", one line each. */
+    val probe = mutableStateListOf<String>()
+    var probing by mutableStateOf(false)
+        private set
+
+    @Volatile
+    private var probeRequested = false
     private var lastRpmAt = 0L
     private var lastSpeedSample = 0L
     private var lastFuelSample = 0L
@@ -264,6 +273,14 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
                         failures++
                         rest(if (failures < 10) 3_000L else 10_000L)
                         continue
+                    }
+                }
+                if (probeRequested) {
+                    probeRequested = false
+                    try {
+                        probe()
+                    } finally {
+                        probing = false
                     }
                 }
                 poll()
@@ -577,21 +594,106 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         return Regex("""(\d+(\.\d+)?)\s*V""").find(r)?.groupValues?.get(1)?.toDoubleOrNull()
     }
 
+    /** True while the car's own distance counter is being read, so GPS distance isn't added on top. */
+    fun countsDistance(): Boolean =
+        status == ObdStatus.Connected && SystemClock.elapsedRealtime() - lastDistanceOk < 90_000L
+
     private suspend fun readDistance() {
-        lastDistanceRead = SystemClock.elapsedRealtime()
+        val now = SystemClock.elapsedRealtime()
+        lastDistanceRead = now
+        // If the counter wasn't read for a while, GPS counted that stretch: start again from here.
+        val continuous = lastDistanceOk != 0L && now - lastDistanceOk < 90_000L
         val sp = supported
         if (0x31 in sp) {
             pid(0x31)?.takeIf { it.size >= 2 }?.let {
                 val km = it[0] * 256 + it[1]
                 sinceClearedKm = km
-                if (0xA6 !in sp) service.addCarDistance(km)
+                lastDistanceOk = now
+                if (0xA6 !in sp) service.addCarDistance(km, continuous)
             }
         }
         if (0xA6 in sp) {
             pid(0xA6)?.takeIf { it.size >= 4 }?.let {
                 val raw = (it[0].toLong() shl 24) or (it[1].toLong() shl 16) or (it[2].toLong() shl 8) or it[3].toLong()
-                if (raw > 0) service.setOdometerFromCar(raw / 10.0)
+                if (raw > 0) {
+                    lastDistanceOk = now
+                    service.setOdometerFromCar(raw / 10.0)
+                }
             }
+        }
+    }
+
+    /** Asks the car what it can tell us about the odometer and tyres. Runs between readings, then carries on. */
+    fun runProbe() {
+        if (status != ObdStatus.Connected || probing) return
+        probing = true
+        main.post { probe.clear() }
+        probeRequested = true
+        poke.trySend(Unit)
+    }
+
+    private fun report(line: String) {
+        main.post { probe.add(line) }
+    }
+
+    private fun hex(resp: String): String =
+        resp.lines().firstOrNull { it.isNotBlank() }?.replace(" ", "")?.take(24) ?: "nothing"
+
+    private suspend fun probe() {
+        log("Testing odometer and tyre readings")
+        val sp = supported
+        // Standard readings first.
+        if (0xA6 in sp) {
+            val d = pid(0xA6, 2_000)
+            val km = d?.takeIf { it.size >= 4 }?.let {
+                ((it[0].toLong() shl 24) or (it[1].toLong() shl 16) or (it[2].toLong() shl 8) or it[3].toLong()) / 10.0
+            }
+            report("Standard odometer reading: " + (km?.let { String.format(Locale.US, "%,.1f km", it) } ?: "supported, but no answer"))
+        } else {
+            report("Standard odometer reading: this car doesn't offer it")
+        }
+        report(
+            "Car's distance counter: " + if (0x31 in sp) "yes, ${sinceClearedKm?.let { "$it km since codes were last cleared" } ?: "offered"}" else "this car doesn't offer it",
+        )
+        val proto = send("ATDPN", 1_000).lines().firstOrNull()?.trim()?.removePrefix("A")
+        try {
+            // Mazda's own requests to the instrument cluster (address 720, answers from 728).
+            send("ATSH720", 1_000)
+            send("ATCRA728", 1_000)
+            val psi = listOf("2A05", "2A06", "2A07", "2A08").mapIndexed { i, did ->
+                val r = send("22$did", 2_000)
+                val d = dataAfter(r, "62$did")
+                "Tyre ${i + 1}: " + (d?.getOrNull(0)?.let { String.format(Locale.US, "%.1f psi", it * 1.373 * 0.145037738) } ?: "no answer (${hex(r)})")
+            }
+            report("Tyre pressures · " + psi.joinToString(" · "))
+            val temps = listOf("2A0A", "2A0B", "2A0C", "2A0D").mapIndexed { i, did ->
+                val r = send("22$did", 2_000)
+                val d = dataAfter(r, "62$did")
+                "Tyre ${i + 1}: " + (d?.getOrNull(0)?.let { "${it - 50} °C" } ?: "no answer")
+            }
+            report("Tyre temperatures · " + temps.joinToString(" · "))
+            // Odometer candidates: the cluster, then the engine computer.
+            for ((tx, rx, name) in listOf(Triple("720", "728", "Instrument cluster"), Triple("7E0", "7E8", "Engine computer"))) {
+                send("ATSH$tx", 1_000)
+                send("ATCRA$rx", 1_000)
+                val r = send("22DD01", 2_000)
+                val d = dataAfter(r, "62DD01")
+                report(
+                    "$name odometer (DD01): " + if (d != null && d.size >= 3) {
+                        String.format(Locale.US, "%,d km?", d[0] * 65_536 + d[1] * 256 + d[2]) + " (${hex(r)})"
+                    } else {
+                        "no answer (${hex(r)})"
+                    },
+                )
+            }
+        } finally {
+            // Back to normal: reset the adapter and go back to the car's protocol.
+            send("ATZ", 3_000)
+            for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) send(c, 1_500)
+            send(if (proto != null && proto.length == 1) "ATSP$proto" else "ATSP0", 1_500)
+            noPrompt = 0
+            log("Test finished")
+            report("Done. Compare any odometer number with the one on your dashboard.")
         }
     }
 

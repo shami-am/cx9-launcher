@@ -42,7 +42,7 @@ object Car {
         obd = ObdManager(app, service, trips)
         speed = SpeedState(app) { km ->
             trips.addGpsKm(km)
-            if (obd.status != ObdStatus.Connected) service.addGpsDistance(km)
+            if (!obd.countsDistance()) service.addGpsDistance(km)
         }
         service.addToBackup = { it.put("trips", trips.toJson()) }
         service.onRestore = { j -> j.optJSONObject("trips")?.let { trips.restore(it) } }
