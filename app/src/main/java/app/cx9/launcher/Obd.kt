@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.os.Handler
+import android.os.PowerManager
+import android.provider.Settings
 import android.os.Looper
 import androidx.compose.runtime.mutableStateListOf
 import androidx.core.content.ContextCompat
@@ -44,7 +46,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.Locale
 
-enum class ObdStatus { NoAdapter, NeedsPermission, Connecting, NotAnswering, NoCar, Connected }
+enum class ObdStatus { NoAdapter, UsbAsleep, NeedsPermission, Connecting, NotAnswering, NoCar, Connected }
 
 /**
  * Talks to an ELM327 OBD-II adapter plugged into the screen's USB port
@@ -122,6 +124,15 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     @Volatile
     private var reconnect = false
     private var screenOffAt = 0L
+    private var screenOnAt = 0L
+
+    // Whether an adapter has been seen since the screen last fully started. The screen's USB port
+    // sometimes doesn't come back after sleep mode; then only a restart brings the adapter back.
+    private val prefs = ctx.getSharedPreferences("cx9_obd", Context.MODE_PRIVATE)
+    private val boot = bootId()
+
+    @Volatile
+    private var adapterThisBoot = prefs.getString("adapterBoot", null) == boot
     private var lastLoopAt = 0L
     private var silent = 0
     private var noPrompt = 0
@@ -143,6 +154,9 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
                     log("USB device unplugged")
                     askedFor = null
                     reconnect = true
+                    // Unplugged by hand while the screen was on (not part of going to sleep or waking up).
+                    val power = c.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    if (power.isInteractive && SystemClock.elapsedRealtime() - screenOnAt > 15_000L) setAdapterThisBoot(false)
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                     log("USB device plugged in")
@@ -150,6 +164,7 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
                 }
                 Intent.ACTION_SCREEN_OFF -> screenOffAt = SystemClock.elapsedRealtime()
                 Intent.ACTION_SCREEN_ON -> {
+                    screenOnAt = SystemClock.elapsedRealtime()
                     // After the car has been off, start the adapter again from scratch.
                     if (screenOffAt != 0L && SystemClock.elapsedRealtime() - screenOffAt > 20_000L && port != null) {
                         log("Screen back on: reconnecting")
@@ -279,6 +294,23 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         usb.requestPermission(device, pi)
     }
 
+    private fun setAdapterThisBoot(on: Boolean) {
+        adapterThisBoot = on
+        prefs.edit().putString("adapterBoot", if (on) boot else null).apply()
+    }
+
+    /** Identifies this power-up of the screen, so a full restart is told apart from waking from sleep. */
+    private fun bootId(): String {
+        val count = try {
+            Settings.Global.getInt(ctx.contentResolver, Settings.Global.BOOT_COUNT)
+        } catch (e: Exception) {
+            -1
+        }
+        if (count >= 0) return "count:$count"
+        // Fallback: when the screen started, to the nearest 10 minutes.
+        return "since:" + (System.currentTimeMillis() - SystemClock.elapsedRealtime()) / 600_000L
+    }
+
     private fun describe(d: UsbDevice): String {
         val name = try {
             d.productName
@@ -333,12 +365,19 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         val driver = UsbSerialProber.getDefaultProber().findAllDrivers(usb).firstOrNull()
             ?: fallbackDriver(usb, devices)
         if (driver == null) {
-            if (status != ObdStatus.NoAdapter) log("No adapter found on USB")
-            status = ObdStatus.NoAdapter
             chip = null
             askedFor = null
+            if (adapterThisBoot) {
+                // It was working before the screen slept, and now the screen can't see it.
+                if (status != ObdStatus.UsbAsleep) log("The screen's USB port didn't come back after sleep. Restart the screen.")
+                status = ObdStatus.UsbAsleep
+            } else {
+                if (status != ObdStatus.NoAdapter) log("No adapter found on USB")
+                status = ObdStatus.NoAdapter
+            }
             return false
         }
+        if (!adapterThisBoot) setAdapterThisBoot(true)
         val dev = driver.device
         chip = chipName(driver) + String.format(Locale.US, " · %04X:%04X", dev.vendorId, dev.productId)
         if (!usb.hasPermission(dev)) {

@@ -36,4 +36,5 @@ Service history, trips, fill-ups and homes are backed up to `Downloads/CX9 Home/
 - Hold Wi-Fi, Hotspot or Bluetooth to open its settings page.
 - Hold a fill-up to delete it.
 - Tap the adapter status (top right of Car health or Trips & fuel) for details, a log of recent events, and **Reconnect**.
+- If the adapter status says **USB didn't wake up · restart the screen**, the screen's USB port didn't come back after sleep mode. Restarting the screen fixes it.
 - When Android asks whether CX-9 Home may use the USB adapter, tick **Use by default** (or **Always**) so it doesn't ask again after the car has been off.

@@ -204,6 +204,7 @@ private fun statusLabel(status: ObdStatus): Pair<String, Color> {
     val pal = LocalPal.current
     return when (status) {
         ObdStatus.NoAdapter -> "Adapter not plugged in" to pal.fg2
+        ObdStatus.UsbAsleep -> "USB didn't wake up · restart the screen" to ALERT
         ObdStatus.NeedsPermission -> "Allow USB access" to WARN
         ObdStatus.Connecting -> "Connecting to the adapter…" to WARN
         ObdStatus.NotAnswering -> "Adapter not answering" to ALERT
