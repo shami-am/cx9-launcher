@@ -18,7 +18,9 @@ Settings → Apps → Default apps → Home app, then pick the original one. Or 
 
 Both have their own button on the home screen's bottom bar.
 
-- **Car health**: trouble codes, live engine data and the service schedule. Needs a USB ELM327 OBD adapter for the codes and live data.
+- **Car health**: trouble codes, live engine data, tyre pressures and the service schedule. Needs a USB ELM327 OBD adapter (switch on HS-CAN) for the codes, live data, tyres and the odometer.
+  Tyre sensors only start sending after a few minutes of driving; until then the last readings are shown with their time.
+  After a tyre rotation, set **Customize → Tyre positions**.
 - **Trips & fuel**: a trip computer (this drive, and since your last reset) and a fuel log with prices for 91, 95 and 98.
   Distance comes from GPS. Fuel comes from the OBD adapter's engine data and is corrected by your full-tank fill-ups;
   without the adapter it's estimated from your fill-up average.

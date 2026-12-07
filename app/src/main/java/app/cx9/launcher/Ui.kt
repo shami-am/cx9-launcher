@@ -640,12 +640,17 @@ private fun BottomBar(
         Row(horizontalArrangement = Arrangement.spacedBy(px(12))) {
             val codeCount = obd.codes?.size ?: 0
             val serviceSoon = service.dueSoon(System.currentTimeMillis())
+            val tyres = obd.worstTyre()
             Quick(
                 Ic.pulse,
                 "Car health",
                 false,
-                badge = if (codeCount > 0) "$codeCount" else if (serviceSoon) "!" else null,
-                badgeColor = if (codeCount > 0) Color(0xFFE5484D) else Color(0xFFF5A524),
+                badge = when {
+                    codeCount > 0 -> "$codeCount"
+                    tyres > 0 || serviceSoon -> "!"
+                    else -> null
+                },
+                badgeColor = if (codeCount > 0 || tyres == 2) Color(0xFFE5484D) else Color(0xFFF5A524),
                 onClick = onCarHealth,
             )
             Quick(Ic.fuel, "Trips & fuel", false, onClick = onTrips)
@@ -763,7 +768,7 @@ private fun CustomizeSheet(
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val originalHome = remember(resumeTick) { Apps.originalHome(ctx) }
-    val guardOn = remember(resumeTick) { StartupGuard.isOn(ctx) }
+    var tyrePositions by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(px(32))
 
     Box(
@@ -878,16 +883,13 @@ private fun CustomizeSheet(
                         "Open",
                     ) { Apps.openHome(ctx, originalHome.component) }
                 }
-                SetupRow(
-                    "Open at power-up",
-                    "Switches back to CX-9 Home when the screen opens its old home screen at start-up. Turn on “CX-9 Home startup” in Accessibility.",
-                    if (guardOn) null else "Turn on",
-                ) { Sys.openAccessibility(ctx) }
                 SetupRow("What's playing", "Lets the home screen show and control music.", if (media.hasAccess) null else "Allow") { Sys.openMediaAccess(ctx) }
                 SetupRow("Weather", "Uses the screen's location for local weather and sunset times.", if (hasLocation) null else "Allow", onAskLocation)
                 SetupRow("Shortcuts", "Put the shortcuts back to the apps they started with.", "Reset") { store.resetTiles() }
+                SetupRow("Tyre positions", "After a tyre rotation, tell the app which sensor is on which wheel.", "Change") { tyrePositions = true }
             }
         }
+        if (tyrePositions) TyrePositionsDialog(Car.obd, onClose = { tyrePositions = false })
     }
 }
 

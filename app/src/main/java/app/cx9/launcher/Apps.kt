@@ -62,13 +62,7 @@ object Apps {
             .toSet()
     }
 
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences("cx9", Context.MODE_PRIVATE)
-
-    /** True for 10 minutes after the user opens the old home screen on purpose. */
-    fun originalHomeAllowed(ctx: Context): Boolean = System.currentTimeMillis() < prefs(ctx).getLong("allowOriginalUntil", 0L)
-
     fun openHome(ctx: Context, cn: ComponentName): Boolean = try {
-        prefs(ctx).edit().putLong("allowOriginalUntil", System.currentTimeMillis() + 10 * 60_000L).apply()
         ctx.startActivity(
             Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_HOME)

@@ -1,5 +1,11 @@
 package app.cx9.launcher
 
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.foundation.Canvas
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -267,35 +273,19 @@ internal fun AdapterDialog(obd: ObdManager, onClose: () -> Unit) {
         Gap(12)
         Txt("USB devices the screen sees: " + obd.usbSeen, 17, pal.fg2, maxLines = 1)
         Gap(12)
-        var tab by remember { mutableStateOf(0) }
-        LaunchedEffect(obd.probing) { if (obd.probing) tab = 1 }
-        Segmented(listOf("What happened", "Test results"), tab, { tab = it }, height = 44, font = 16, pad = 4)
+        Txt("What happened (newest first)", 17, pal.fg2)
         Gap(8)
         Column(
             Modifier
                 .fillMaxWidth()
-                .height(px(172))
+                .height(px(214))
                 .clip(RoundedCornerShape(px(18)))
                 .background(tileBg())
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = px(18), vertical = px(12)),
         ) {
-            if (tab == 0) {
-                if (obd.events.isEmpty()) Txt("Nothing yet.", 17, pal.fg2)
-                obd.events.asReversed().forEach { Txt(it, 17, tabular = true, maxLines = 1) }
-            } else {
-                when {
-                    obd.probing && obd.probe.isEmpty() -> Txt("Asking the car…", 17, pal.fg2)
-                    obd.probe.isEmpty() -> Txt(
-                        "Tap Test odometer & tyres with the ignition on to see whether your car reports its odometer and tyre pressures.",
-                        17,
-                        pal.fg2,
-                        lineHeight = 24,
-                    )
-                }
-                obd.probe.forEach { Txt(it, 17, tabular = true, lineHeight = 24) }
-                if (obd.probing && obd.probe.isNotEmpty()) Txt("Asking the car…", 17, pal.fg2)
-            }
+            if (obd.events.isEmpty()) Txt("Nothing yet.", 17, pal.fg2)
+            obd.events.asReversed().forEach { Txt(it, 17, tabular = true, maxLines = 1) }
         }
         Gap(18)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -303,9 +293,6 @@ internal fun AdapterDialog(obd: ObdManager, onClose: () -> Unit) {
                 PillButton("Allow USB access", tileBg(), pal.fg) { obd.askPermissionAgain() }
                 Gap(16)
             }
-            val canTest = obd.status == ObdStatus.Connected && !obd.probing
-            PillButton("Test odometer & tyres", tileBg(), if (canTest) pal.fg else pal.fg2) { if (canTest) obd.runProbe() }
-            Gap(16)
             PillButton("Reconnect", pal.accent, pal.onAccent) { obd.reconnectNow() }
         }
     }
@@ -458,7 +445,7 @@ private fun LiveDataPanel(obd: ObdManager, modifier: Modifier) {
     val pal = LocalPal.current
     val connected = obd.status == ObdStatus.Connected
     val rpm = obd.rpm
-    Column(modifier.panel().padding(horizontal = px(28), vertical = px(32))) {
+    Column(modifier.panel().padding(horizontal = px(26), vertical = px(26))) {
         Row(Modifier.fillMaxWidth().padding(horizontal = px(6)), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             SectionLabel("Live data")
             val right = when {
@@ -468,18 +455,19 @@ private fun LiveDataPanel(obd: ObdManager, modifier: Modifier) {
             }
             Txt(right, 18, pal.fg2, tabular = true, maxLines = 1)
         }
-        Gap(20)
+        Gap(16)
         val sp = obd.supported
-        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(px(16))) {
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(16))) {
+        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(px(14))) {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(14))) {
                 Tile("Battery", if (connected) battery(obd.volts, rpm) else null, connected, Modifier.weight(1f))
                 Tile("Coolant", if (connected) coolant(obd.coolant) else null, connected && 0x05 in sp, Modifier.weight(1f))
                 Tile("Turbo boost", if (connected) boost(obd.boostPsi, obd.peakBoostPsi) else null, connected && 0x0B in sp, Modifier.weight(1f))
             }
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(16))) {
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(14))) {
                 TrimTile(if (connected) obd.stft else null, if (connected) obd.ltft else null, Modifier.weight(2f))
                 Tile("Intake air", if (connected) intake(obd.intake) else null, connected && 0x0F in sp, Modifier.weight(1f))
             }
+            TyresTile(obd, Modifier.weight(1f).fillMaxWidth())
         }
     }
 }
@@ -488,19 +476,19 @@ private fun LiveDataPanel(obd: ObdManager, modifier: Modifier) {
 private fun Tile(label: String, r: Reading?, available: Boolean, modifier: Modifier) {
     val pal = LocalPal.current
     Column(
-        modifier.fillMaxHeight().clip(RoundedCornerShape(px(20))).background(tileBg()).padding(horizontal = px(22), vertical = px(20)),
+        modifier.fillMaxHeight().clip(RoundedCornerShape(px(20))).background(tileBg()).padding(horizontal = px(20), vertical = px(14)),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Txt(label, 18, pal.fg2, maxLines = 1)
         Row {
-            Txt(r?.value ?: "—", 48, weight = FontWeight.Light, tabular = true, maxLines = 1, modifier = Modifier.alignByBaseline())
+            Txt(r?.value ?: "—", 38, weight = FontWeight.Light, tabular = true, maxLines = 1, modifier = Modifier.alignByBaseline())
             if (r != null) Txt(" " + r.unit, 22, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             val dot = r?.color?.takeIf { it != Color.Unspecified } ?: pal.fg2
             Box(Modifier.size(px(10)).clip(CircleShape).background(dot))
             Gap(8)
-            Txt(r?.status ?: if (available) "Waiting for data" else "Not available", 17, maxLines = 2)
+            Txt(r?.status ?: if (available) "Waiting for data" else "Not available", 17, maxLines = 1)
         }
     }
 }
@@ -516,11 +504,11 @@ private fun TrimTile(stft: Double?, ltft: Double?, modifier: Modifier) {
         else -> "Far off · have it checked" to ALERT
     }
     Column(
-        modifier.fillMaxHeight().clip(RoundedCornerShape(px(20))).background(tileBg()).padding(horizontal = px(22), vertical = px(20)),
+        modifier.fillMaxHeight().clip(RoundedCornerShape(px(20))).background(tileBg()).padding(horizontal = px(20), vertical = px(14)),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Txt("Fuel trim", 18, pal.fg2)
-        Column(verticalArrangement = Arrangement.spacedBy(px(10))) {
+        Column(verticalArrangement = Arrangement.spacedBy(px(6))) {
             TrimBar("Short term", stft)
             TrimBar("Long term", ltft)
         }
@@ -558,7 +546,7 @@ private fun TrimBar(label: String, v: Double?) {
         }
         Gap(16)
         val text = v?.let { (if (it >= 0) "+" else "−") + String.format(Locale.US, "%.1f%%", abs(it)) } ?: "—"
-        Txt(text, 22, weight = FontWeight.Medium, tabular = true, maxLines = 1, modifier = Modifier.width(px(86)))
+        Txt(text, 19, weight = FontWeight.Medium, tabular = true, maxLines = 1, modifier = Modifier.width(px(86)))
     }
 }
 
@@ -759,6 +747,180 @@ private fun OdometerDialog(current: Int, onCancel: () -> Unit, onSave: (Int) -> 
                 val km = text.toIntOrNull()
                 if (km != null && km > 0) onSave(km) else onCancel()
             }
+        }
+    }
+}
+
+// ---------- Tyres ----------
+
+private val TYRE_NAMES = listOf("Front left", "Front right", "Rear left", "Rear right")
+
+@Composable
+private fun tyreColor(level: Int, has: Boolean): Color = when {
+    !has -> LocalPal.current.fg2.copy(alpha = 0.5f)
+    level == 2 -> ALERT
+    level == 1 -> WARN
+    else -> OK
+}
+
+/** The four tyres around a little car seen from above (front at the top). */
+@Composable
+private fun TyresTile(obd: ObdManager, modifier: Modifier) {
+    val pal = LocalPal.current
+    val psi = (0..3).map { obd.psiAt(it) }
+    val levels = psi.map { ObdManager.tyreLevel(it) }
+    val worst = levels.maxOrNull() ?: 0
+    val wi = levels.indexOf(worst)
+    val has = psi.any { it != null }
+    val status = when {
+        !has -> if (obd.status == ObdStatus.Connected) "Waiting for the tyre sensors" else "No readings yet"
+        worst == 2 -> TYRE_NAMES[wi] + " is low"
+        worst == 1 -> TYRE_NAMES[wi] + if ((psi[wi] ?: 0.0) > ObdManager.TYRE_REC) " is high" else " is a bit low"
+        else -> "All four normal"
+    }
+    val now = System.currentTimeMillis()
+    val asOf = if (has && now - obd.tyresAt > 3 * 60_000L) {
+        val t = obd.tyresAt
+        val time = SimpleDateFormat("h:mm a", Locale.ENGLISH).format(Date(t))
+        " · as of " + if (now - t < 20 * 3_600_000L) time else SimpleDateFormat("d MMM", Locale.ENGLISH).format(Date(t)) + ", " + time
+    } else {
+        ""
+    }
+    Row(
+        modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(px(20)))
+            .background(if (worst == 2) ALERT.copy(alpha = 0.14f) else tileBg())
+            .padding(horizontal = px(20), vertical = px(10)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.width(px(200)), verticalArrangement = Arrangement.spacedBy(px(5))) {
+            Txt("Tyres", 18, pal.fg2, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(px(10)).clip(CircleShape).background(if (has) tyreColor(worst, true) else pal.fg2))
+                Gap(8)
+                Txt(status, 17, maxLines = 2, lineHeight = 21)
+            }
+            Txt("Recommended ${ObdManager.TYRE_REC.roundToInt()} psi$asOf", 15, pal.fg2, maxLines = 2, lineHeight = 19)
+        }
+        Gap(16)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(px(16))) {
+                TyreValue(obd, 0, levels[0])
+                TyreValue(obd, 2, levels[2])
+            }
+            Gap(20)
+            val colors = (0..3).map { tyreColor(levels[it], psi[it] != null) }
+            Canvas(Modifier.size(px(64), px(104))) {
+                val k = size.width / 64f
+                val body = pal.fg
+                fun tyre(x: Float, y: Float, c: Color) =
+                    drawRoundRect(c, topLeft = Offset(x * k, y * k), size = Size(12 * k, 22 * k), cornerRadius = CornerRadius(4 * k))
+                tyre(2f, 14f, colors[0])
+                tyre(50f, 14f, colors[1])
+                tyre(2f, 70f, colors[2])
+                tyre(50f, 70f, colors[3])
+                drawRoundRect(body.copy(alpha = 0.10f), topLeft = Offset(10 * k, 4 * k), size = Size(44 * k, 96 * k), cornerRadius = CornerRadius(14 * k))
+                drawRoundRect(
+                    body.copy(alpha = 0.35f),
+                    topLeft = Offset(10 * k, 4 * k),
+                    size = Size(44 * k, 96 * k),
+                    cornerRadius = CornerRadius(14 * k),
+                    style = Stroke(width = 2 * k),
+                )
+                val screen = Path().apply {
+                    moveTo(16 * k, 30 * k)
+                    quadraticTo(32 * k, 22 * k, 48 * k, 30 * k)
+                }
+                drawPath(screen, body.copy(alpha = 0.45f), style = Stroke(width = 2 * k))
+            }
+            Gap(20)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(px(16))) {
+                TyreValue(obd, 1, levels[1])
+                TyreValue(obd, 3, levels[3])
+            }
+        }
+    }
+}
+
+@Composable
+private fun TyreValue(obd: ObdManager, pos: Int, level: Int) {
+    val pal = LocalPal.current
+    val p = obd.psiAt(pos)
+    val t = obd.tempAt(pos)
+    Row {
+        Txt(
+            p?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
+            30,
+            when (level) {
+                2 -> ALERT_TEXT
+                1 -> WARN
+                else -> pal.fg
+            },
+            tabular = true,
+            maxLines = 1,
+            modifier = Modifier.alignByBaseline(),
+        )
+        Txt(" psi", 16, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
+        if (t != null) {
+            Gap(10)
+            Txt("$t °C", 15, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
+        }
+    }
+}
+
+/** After a tyre rotation: which sensor is on which wheel. */
+@Composable
+internal fun TyrePositionsDialog(obd: ObdManager, onClose: () -> Unit) {
+    val pal = LocalPal.current
+    DialogFrame(900, onDismiss = onClose) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Txt("Tyre positions", 34, weight = FontWeight.SemiBold)
+            PillButton("Done", tileBg(), pal.fg, onClose)
+        }
+        Gap(12)
+        Txt(
+            "Each tyre has its own sensor, numbered 1 to 4. After a tyre rotation, pick the sensor that's now on each wheel. " +
+                "Each sensor's latest pressure is shown to help match them.",
+            18,
+            pal.fg2,
+            lineHeight = 26,
+        )
+        Gap(14)
+        TYRE_NAMES.forEachIndexed { pos, name ->
+            Row(Modifier.fillMaxWidth().padding(vertical = px(6)), verticalAlignment = Alignment.CenterVertically) {
+                Txt(name, 21, weight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.width(px(170)))
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(px(10))) {
+                    (0..3).forEach { sensor ->
+                        val on = obd.tyreMap[pos] == sensor
+                        val p = obd.tyrePsi.getOrNull(sensor)
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(px(56))
+                                .clip(RoundedCornerShape(px(16)))
+                                .background(if (on) pal.accent else tileBg())
+                                .clickable { obd.assignTyre(pos, sensor) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Txt(
+                                "${sensor + 1}" + (p?.let { " · " + String.format(Locale.US, "%.1f", it) } ?: ""),
+                                19,
+                                if (on) pal.onAccent else pal.fg,
+                                FontWeight.SemiBold,
+                                maxLines = 1,
+                                tabular = true,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Gap(16)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            PillButton("Swap front and rear", tileBg(), pal.fg) { obd.swapFrontRear() }
+            Gap(16)
+            PillButton("Reset", tileBg(), pal.fg) { obd.setTyreMap(listOf(0, 1, 2, 3)) }
         }
     }
 }

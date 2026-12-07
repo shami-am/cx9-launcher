@@ -148,13 +148,23 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     private var odoWorks: Boolean? = null
     private var odoMisses = 0
 
-    /** Results of the last "Test odometer & tyres", one line each. */
-    val probe = mutableStateListOf<String>()
-    var probing by mutableStateOf(false)
+    /** Tyre pressures (psi) and temperatures (°C) for sensors 1-4; the last readings are kept between drives. */
+    var tyrePsi by mutableStateOf<List<Double?>>(listOf(null, null, null, null))
+        private set
+    var tyreTemp by mutableStateOf<List<Int?>>(listOf(null, null, null, null))
         private set
 
-    @Volatile
-    private var probeRequested = false
+    /** When the tyre readings were taken (wall clock), 0 if never. */
+    var tyresAt by mutableLongStateOf(0L)
+        private set
+
+    /** Which sensor (0-3) is on the front left, front right, rear left and rear right wheel. */
+    var tyreMap by mutableStateOf(listOf(0, 1, 2, 3))
+        private set
+    private var tyresWork: Boolean? = null
+    private var tyreMisses = 0
+    private var lastTyreRead = 0L
+    private var protoNum: String? = null
     private var lastRpmAt = 0L
     private var lastSpeedSample = 0L
     private var lastFuelSample = 0L
@@ -194,6 +204,7 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     }
 
     init {
+        loadTyres()
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -277,14 +288,6 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
                         failures++
                         rest(if (failures < 10) 3_000L else 10_000L)
                         continue
-                    }
-                }
-                if (probeRequested) {
-                    probeRequested = false
-                    try {
-                        probe()
-                    } finally {
-                        probing = false
                     }
                 }
                 poll()
@@ -485,6 +488,7 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         if (pids.isNotEmpty()) {
             log("Car answered: ${pids.size} readings available")
             protocol = send("ATDP", 1_500).lines().firstOrNull()?.removePrefix("AUTO, ")?.trim()
+            protoNum = send("ATDPN", 1_000).lines().firstOrNull()?.trim()?.removePrefix("A")?.takeIf { it.length == 1 }
             silent = 0
             baro = if (0x33 in pids) pid(0x33)?.getOrNull(0) else null
             readCodes()
@@ -555,6 +559,7 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         }
         if (now - codesCheckedAt > 60_000) readCodes()
         if (now - lastDistanceRead > 30_000) readDistance()
+        if (tyresWork != false && now - lastTyreRead > (if (detailed) 15_000L else 60_000L)) readTyres()
         cycle++
         delay(if (detailed) 150 else 400)
     }
@@ -651,86 +656,111 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         }
     }
 
-    /** Asks the car what it can tell us about the odometer and tyres. Runs between readings, then carries on. */
-    fun runProbe() {
-        if (status != ObdStatus.Connected || probing) return
-        probing = true
-        main.post { probe.clear() }
-        probeRequested = true
-        poke.trySend(Unit)
+    // ---------- Tyres ----------
+
+    /** Pressure in psi at a position: 0 front left, 1 front right, 2 rear left, 3 rear right. */
+    fun psiAt(pos: Int): Double? = tyrePsi.getOrNull(tyreMap[pos])
+
+    fun tempAt(pos: Int): Int? = tyreTemp.getOrNull(tyreMap[pos])
+
+    /** 0 fine, 1 a bit off, 2 low, for the worst tyre. */
+    fun worstTyre(): Int = (0..3).maxOf { tyreLevel(psiAt(it)) }
+
+    /** Puts [sensor] on the wheel at [pos]; the wheel that had it gets this wheel's old sensor. */
+    fun assignTyre(pos: Int, sensor: Int) {
+        val m = tyreMap.toMutableList()
+        val other = m.indexOf(sensor)
+        if (other < 0 || other == pos) return
+        m[other] = m[pos]
+        m[pos] = sensor
+        setTyreMap(m)
     }
 
-    private fun report(line: String) {
-        main.post { probe.add(line) }
+    fun swapFrontRear() = setTyreMap(listOf(tyreMap[2], tyreMap[3], tyreMap[0], tyreMap[1]))
+
+    fun setTyreMap(m: List<Int>) {
+        if (m.sorted() != listOf(0, 1, 2, 3)) return
+        tyreMap = m
+        prefs.edit().putString("tyreMap", m.joinToString("")).apply()
     }
 
-    private fun hex(resp: String): String =
-        resp.lines().firstOrNull { it.isNotBlank() }?.replace(" ", "")?.take(24) ?: "nothing"
-
-    private suspend fun probe() {
-        log("Testing odometer and tyre readings")
-        val sp = supported
-        // Standard readings first.
-        if (0xA6 in sp) {
-            val d = pid(0xA6, 2_000)
-            val km = d?.takeIf { it.size >= 4 }?.let {
-                ((it[0].toLong() shl 24) or (it[1].toLong() shl 16) or (it[2].toLong() shl 8) or it[3].toLong()) / 10.0
-            }
-            report("Standard odometer reading: " + (km?.let { String.format(Locale.US, "%,.1f km", it) } ?: "supported, but no answer"))
-        } else {
-            report("Standard odometer reading: this car doesn't offer it")
-        }
-        report(
-            "Car's distance counter: " + if (0x31 in sp) "yes, ${sinceClearedKm?.let { "$it km since codes were last cleared" } ?: "offered"}" else "this car doesn't offer it",
-        )
-        val proto = send("ATDPN", 1_000).lines().firstOrNull()?.trim()?.removePrefix("A")
+    private fun loadTyres() {
+        prefs.getString("tyreMap", null)?.map { it - '0' }?.takeIf { it.sorted() == listOf(0, 1, 2, 3) }?.let { tyreMap = it }
+        val saved = prefs.getString("tyres", null) ?: return
         try {
-            // Mazda's own requests to the instrument cluster (address 720, answers from 728).
+            val parts = saved.split("|")
+            tyrePsi = parts[0].split(",").map { it.toDoubleOrNull() }
+            tyreTemp = parts[1].split(",").map { it.toIntOrNull() }
+            tyresAt = parts[2].toLong()
+        } catch (e: Exception) {
+        }
+    }
+
+    /**
+     * Mazda's own requests to the instrument cluster (address 720): 22 2A05-2A08 pressures, 22 2A0A-2A0D temperatures.
+     * The sensors only start sending after a few minutes of driving; until then the cluster answers 0 and the last
+     * readings are kept.
+     */
+    private suspend fun readTyres() {
+        lastTyreRead = SystemClock.elapsedRealtime()
+        val psi = arrayOfNulls<Double>(4)
+        val temp = arrayOfNulls<Int>(4)
+        var answered = false
+        try {
             send("ATSH720", 1_000)
             send("ATCRA728", 1_000)
-            val psi = listOf("2A05", "2A06", "2A07", "2A08").mapIndexed { i, did ->
-                val r = send("22$did", 2_000)
-                val d = dataAfter(r, "62$did")
-                "Tyre ${i + 1}: " + (d?.getOrNull(0)?.let { String.format(Locale.US, "%.1f psi", it * 1.373 * 0.145037738) } ?: "no answer") + " (${hex(r)})"
+            listOf("2A05", "2A06", "2A07", "2A08").forEachIndexed { i, did ->
+                dataAfter(send("22$did", 1_500), "62$did")?.getOrNull(0)?.let {
+                    answered = true
+                    if (it > 0) psi[i] = it * 1.373 * 0.145037738
+                }
             }
-            report("Tyre pressures from the cluster · " + psi.joinToString(" · "))
-            val temps = listOf("2A0A", "2A0B", "2A0C", "2A0D").mapIndexed { i, did ->
-                val r = send("22$did", 2_000)
-                val d = dataAfter(r, "62$did")
-                "Tyre ${i + 1}: " + (d?.getOrNull(0)?.let { "${it - 50} °C" } ?: "no answer")
-            }
-            report("Tyre temperatures from the cluster · " + temps.joinToString(" · "))
-            // The tyre data may live in another module: ask a few others for tyre 1.
-            val others = listOf("726" to "72E", "731" to "739", "751" to "759", "760" to "768").map { (tx, rx) ->
-                send("ATSH$tx", 1_000)
-                send("ATCRA$rx", 1_000)
-                val r = send("222A05", 1_500)
-                "$tx: " + hex(r)
-            }
-            report("Tyre 1 from other modules · " + others.joinToString(" · "))
-            // Odometer candidates: the cluster, then the engine computer.
-            for ((tx, rx, name) in listOf(Triple("720", "728", "Instrument cluster"), Triple("7E0", "7E8", "Engine computer"))) {
-                send("ATSH$tx", 1_000)
-                send("ATCRA$rx", 1_000)
-                val r = send("22DD01", 2_000)
-                val d = dataAfter(r, "62DD01")
-                report(
-                    "$name odometer (DD01): " + if (d != null && d.size >= 3) {
-                        String.format(Locale.US, "%,d km?", d[0] * 65_536 + d[1] * 256 + d[2]) + " (${hex(r)})"
-                    } else {
-                        "no answer (${hex(r)})"
-                    },
-                )
+            if (psi.any { it != null }) {
+                listOf("2A0A", "2A0B", "2A0C", "2A0D").forEachIndexed { i, did ->
+                    dataAfter(send("22$did", 1_500), "62$did")?.getOrNull(0)?.let { if (it > 0) temp[i] = it - 50 }
+                }
             }
         } finally {
-            // Back to normal: reset the adapter and go back to the car's protocol.
-            send("ATZ", 3_000)
-            for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) send(c, 1_500)
-            send(if (proto != null && proto.length == 1) "ATSP$proto" else "ATSP0", 1_500)
-            noPrompt = 0
-            log("Test finished")
-            report("Done. Compare any odometer number with the one on your dashboard.")
+            // Back to hearing the engine computers (7E8-7EF) and asking every module.
+            send("ATSH7DF", 1_000)
+            send("ATCF7E8", 1_000)
+            send("ATCM7F8", 1_000)
         }
+        // Make sure normal readings still come back; if not, start the adapter again and stop asking for tyres.
+        if (pid(0x00, 2_000) == null) {
+            log("Normal readings stopped after reading the tyres; resetting the adapter")
+            tyresWork = false
+            resetAdapter()
+            return
+        }
+        if (!answered) {
+            if (tyresWork == null && ++tyreMisses >= 2) {
+                tyresWork = false
+                log("The car didn't share tyre pressures")
+            }
+            return
+        }
+        if (tyresWork != true) log("Tyre pressures read from the car")
+        tyresWork = true
+        if (psi.any { it != null }) {
+            tyrePsi = (0..3).map { psi[it] ?: tyrePsi.getOrNull(it) }
+            tyreTemp = (0..3).map { temp[it] ?: tyreTemp.getOrNull(it) }
+            tyresAt = System.currentTimeMillis()
+            prefs.edit()
+                .putString(
+                    "tyres",
+                    tyrePsi.joinToString(",") { it?.let { v -> String.format(Locale.US, "%.2f", v) } ?: "" } + "|" +
+                        tyreTemp.joinToString(",") { it?.toString() ?: "" } + "|" + tyresAt,
+                )
+                .apply()
+        }
+    }
+
+    private suspend fun resetAdapter() {
+        send("ATZ", 3_000)
+        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) send(c, 1_500)
+        send(protoNum?.let { "ATSP$it" } ?: "ATSP0", 1_500)
+        noPrompt = 0
     }
 
     private suspend fun readCodes() {
@@ -872,6 +902,8 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         port = null
         odoWorks = null
         odoMisses = 0
+        tyresWork = null
+        tyreMisses = 0
         lateReply = false
         noPrompt = 0
         silent = 0
@@ -881,5 +913,16 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
 
     companion object {
         const val PERMISSION = "app.cx9.launcher.USB_PERMISSION"
+
+        /** Recommended cold pressure for all four tyres. */
+        const val TYRE_REC = 35.0
+
+        /** 2 low (20% under), 1 a bit off (5 psi under, or 6 over), 0 fine. */
+        fun tyreLevel(p: Double?): Int = when {
+            p == null -> 0
+            p < TYRE_REC * 0.8 -> 2
+            p <= TYRE_REC - 5 || p >= TYRE_REC + 6 -> 1
+            else -> 0
+        }
     }
 }
