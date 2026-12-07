@@ -164,12 +164,8 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         private set
     private var tyresWork: Boolean? = null
 
-    /** Transmission fluid temperature (°C); null until the reading's scale is known. */
+    /** Transmission fluid temperature (°C). */
     var atf by mutableStateOf<Double?>(null)
-        private set
-
-    /** True while the transmission answers but it's not yet clear how to read its number (needs a warm engine). */
-    var atfChecking by mutableStateOf(false)
         private set
 
     /** True once the transmission didn't answer the temperature request on this connection. */
@@ -183,11 +179,14 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     private var oilWorks: Boolean? = null
     private var lastHeatRead = 0L
     private var engineOnSince = 0L
+    private var atfLogged = false
+    private var atfOdd = 0
     private var tyreMisses = 0
     private var lastTyreRead = 0L
 
-    // How the transmission temperature is scaled: 16 or 80 (posted CX-9 formulas disagree), 0 until checked.
-    private var atfDiv = 0
+    // How the transmission temperature is scaled. CX-9 owners' ScanGauge/Torque code is (A*256+B)*9/80+32 °F,
+    // which is ÷16 in °C; ÷80 (seen in one forum post) is kept only as a fallback if ÷16 gives impossible numbers.
+    private var atfDiv = 16
     private var protoNum: String? = null
     private var lastRpmAt = 0L
     private var lastSpeedSample = 0L
@@ -229,7 +228,7 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
 
     init {
         loadTyres()
-        atfDiv = prefs.getInt("atfDiv", 0)
+        atfDiv = prefs.getInt("atfDiv", 0).takeIf { it == 16 || it == 80 } ?: 16
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -710,7 +709,6 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         if (d == null || d.size < 2) {
             if (atfWorks == null && ++atfMisses >= 2) {
                 atfWorks = false
-                atfChecking = false
                 log("The transmission didn't share its temperature")
             }
             return
@@ -720,30 +718,31 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         val signed = (if (d[0] >= 128) d[0] - 256 else d[0]) * 256 + d[1]
         val by16 = signed / 16.0
         val by80 = raw / 80.0
-        if (atfDiv == 0) {
-            // Once the engine has been warm for 10 minutes the fluid is well above air temperature,
-            // and only one of the two formulas gives a believable number (they differ fivefold).
-            val warm = (coolant ?: 0) >= 80 && engineOnSince != 0L && SystemClock.elapsedRealtime() - engineOnSince > 10 * 60_000L
-            val ok16 = by16 in 40.0..130.0
-            val ok80 = by80 in 40.0..130.0
-            if (warm && ok16 != ok80) {
-                atfDiv = if (ok16) 16 else 80
-                prefs.edit().putInt("atfDiv", atfDiv).apply()
-                log(
-                    String.format(
-                        Locale.US,
-                        "Transmission: raw %d reads %.0f °C (÷16) or %.0f °C (÷80); using ÷%d",
-                        raw, by16, by80, atfDiv,
-                    ),
-                )
-            }
+        // Switch scale only on numbers that can't be real, three reads in a row (a stray reply can't flip it).
+        val c = coolant
+        val odd = when (atfDiv) {
+            16 -> by16 > 150 && by80 in -30.0..150.0
+            else -> by80 > 150 || (c != null && c >= 80 && by80 < 20 && by16 in 40.0..130.0)
         }
-        atfChecking = atfDiv == 0
-        atf = when (atfDiv) {
-            16 -> by16
-            80 -> by80
-            else -> null
+        atfOdd = if (odd) atfOdd + 1 else 0
+        if (atfOdd >= 3) {
+            atfOdd = 0
+            atfDiv = if (atfDiv == 16) 80 else 16
+            prefs.edit().putInt("atfDiv", atfDiv).apply()
+            atfLogged = false
+            log(String.format(Locale.US, "Transmission: switched to ÷%d (÷16 gave %.0f °C, ÷80 gave %.0f °C)", atfDiv, by16, by80))
         }
+        if (!atfLogged) {
+            atfLogged = true
+            log(
+                String.format(
+                    Locale.US,
+                    "Transmission: raw %d → %.0f °C (÷%d) · coolant %s",
+                    raw, if (atfDiv == 16) by16 else by80, atfDiv, c?.let { "$it °C" } ?: "—",
+                ),
+            )
+        }
+        atf = if (atfDiv == 16) by16 else by80
     }
 
     /** Engine oil temperature by Mazda/Ford request 22 1310 to the engine computer, kept only if it makes sense. */
@@ -1027,6 +1026,8 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         tyreMisses = 0
         atfWorks = null
         atfMisses = 0
+        atfLogged = false
+        atfOdd = 0
         oilWorks = null
         engineOnSince = 0L
         lateReply = false

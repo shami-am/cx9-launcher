@@ -22,7 +22,7 @@ Both have their own button on the home screen's bottom bar.
   three big buttons for **Check engine** (codes, Clear codes), **Service** (schedule, Done) and **More readings**
   (boost, engine oil, intake air, fuel trim, tyre temperatures, odometer). Needs a USB ELM327 OBD adapter (switch on HS-CAN).
   Tyre sensors only start sending after a few minutes of driving; until then the last readings are shown with their time.
-  The transmission temperature needs one warm drive (about 10 minutes) for the app to work out how to read it.
+  Transmission temperature uses the formula CX-9 owners use with ScanGauge/Torque; the raw value is logged in the adapter window.
   After a tyre rotation, set **Customize → Tyre positions**.
 - **Direction & Qibla**: tap the heading/elevation line under the date. The dial turns with the car (front at the top)
   and shows where the Qibla is; heading comes from GPS while driving and is kept when parked.

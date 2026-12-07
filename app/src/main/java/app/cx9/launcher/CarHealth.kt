@@ -163,7 +163,6 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
                     when {
                         !connected -> none
                         obd.atfUnavailable -> "Not available"
-                        obd.atfChecking -> "Checking the reading…"
                         else -> none
                     },
                     Modifier.width(px(380)).fillMaxHeight(),
