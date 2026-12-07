@@ -1,5 +1,7 @@
 package app.cx9.launcher
 
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.geometry.Size
@@ -96,7 +98,7 @@ private fun ago(checkedAt: Long): String {
 
 /** The top row shared by the Car health and Trips & fuel pages: Home, the title, then anything extra and the adapter status. */
 @Composable
-internal fun PageHeader(title: String, obd: ObdManager, onBack: () -> Unit, onStatus: () -> Unit, extra: @Composable () -> Unit = {}) {
+internal fun PageHeader(title: String, obd: ObdManager?, onBack: () -> Unit, onStatus: () -> Unit = {}, extra: @Composable () -> Unit = {}) {
     val pal = LocalPal.current
     Row(Modifier.fillMaxWidth().height(px(64)), verticalAlignment = Alignment.CenterVertically) {
         Row(
@@ -111,8 +113,10 @@ internal fun PageHeader(title: String, obd: ObdManager, onBack: () -> Unit, onSt
         Txt(title, 36, weight = FontWeight.SemiBold, maxLines = 1)
         Spacer(Modifier.weight(1f))
         extra()
-        Gap(16)
-        StatusChip(obd, onStatus)
+        if (obd != null) {
+            Gap(16)
+            StatusChip(obd, onStatus)
+        }
     }
 }
 
@@ -124,6 +128,7 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
     var confirmClear by remember { mutableStateOf(false) }
     var confirmService by remember { mutableStateOf(false) }
     var adapterOpen by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf<String?>(null) } // "codes", "service" or "more"
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -146,15 +151,62 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
         ) {
             PageHeader("Car health", obd, onBack, onStatus = { adapterOpen = true })
             Gap(24)
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
-                CheckEnginePanel(obd, onClear = { confirmClear = true }, modifier = Modifier.width(px(470)).fillMaxHeight())
-                LiveDataPanel(obd, Modifier.width(px(680)).fillMaxHeight())
-                ServicePanel(
-                    service,
-                    now,
-                    onDone = { confirmService = true },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
+            // At a glance: four big readings that only change colour when something needs attention.
+            val connected = obd.status == ObdStatus.Connected
+            val none = if (connected) "Waiting for data" else "Adapter not connected"
+            Row(Modifier.fillMaxWidth().height(px(330)), horizontalArrangement = Arrangement.spacedBy(px(24))) {
+                BigCard("Coolant", if (connected) coolant(obd.coolant) else null, none, Modifier.width(px(380)).fillMaxHeight())
+                BigCard("Battery", if (connected) battery(obd.volts, obd.rpm) else null, none, Modifier.width(px(380)).fillMaxHeight())
+                BigCard(
+                    "Transmission",
+                    if (connected) transmission(obd.atf) else null,
+                    when {
+                        !connected -> none
+                        obd.atfUnavailable -> "Not available"
+                        obd.atfChecking -> "Checking the reading…"
+                        else -> none
+                    },
+                    Modifier.width(px(380)).fillMaxHeight(),
                 )
+                BigTyresCard(obd, Modifier.weight(1f).fillMaxHeight())
+            }
+            Gap(24)
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(24))) {
+                CodesButton(obd, Modifier.weight(1f).fillMaxHeight()) { sheet = "codes" }
+                ServiceButton(service, now, Modifier.weight(1f).fillMaxHeight()) { sheet = "service" }
+                SheetButton(
+                    Ic.pulse,
+                    Color.White.copy(alpha = 0.10f),
+                    "More readings",
+                    "Boost, oil, intake, fuel trim, tyre temps",
+                    LocalPal.current.fg2,
+                    null,
+                    Modifier.weight(1f).fillMaxHeight(),
+                ) { sheet = "more" }
+            }
+        }
+
+        when (sheet) {
+            "codes" -> SheetFrame("Check engine", 1200, onClose = { sheet = null }) {
+                CheckEnginePanel(obd, onClear = { confirmClear = true }, modifier = Modifier.weight(1f).fillMaxWidth(), framed = false)
+            }
+            "service" -> SheetFrame(
+                "Service",
+                1520,
+                onClose = { sheet = null },
+                extra = {
+                    Txt("Odometer ", 21, LocalPal.current.fg2, maxLines = 1)
+                    Txt(fmtKm(service.odo.roundToInt()), 26, weight = FontWeight.SemiBold, tabular = true, maxLines = 1)
+                    Txt(" · " + service.odoSourceText().replaceFirstChar { it.lowercase() }, 21, LocalPal.current.fg2, maxLines = 1)
+                },
+            ) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(28))) {
+                    ServiceCurrent(service, now, onDone = { confirmService = true }, modifier = Modifier.weight(1.2f).fillMaxHeight())
+                    ServiceComing(service, Modifier.weight(1f).fillMaxHeight())
+                }
+            }
+            "more" -> SheetFrame("More readings", 1400, onClose = { sheet = null }) {
+                MoreReadings(obd, service, Modifier.weight(1f).fillMaxWidth())
             }
         }
 
@@ -288,14 +340,16 @@ internal fun AdapterDialog(obd: ObdManager, onClose: () -> Unit) {
 // ---------- Check engine ----------
 
 @Composable
-private fun CheckEnginePanel(obd: ObdManager, onClear: () -> Unit, modifier: Modifier) {
+private fun CheckEnginePanel(obd: ObdManager, onClear: () -> Unit, modifier: Modifier, framed: Boolean = true) {
     val pal = LocalPal.current
     val codes = obd.codes
     val pending = obd.pending.filter { codes == null || it !in codes }
     val any = !codes.isNullOrEmpty() || pending.isNotEmpty()
-    Column(modifier.panel().padding(horizontal = px(34), vertical = px(32))) {
-        SectionLabel("Check engine")
-        Gap(18)
+    Column(if (framed) modifier.panel().padding(horizontal = px(34), vertical = px(32)) else modifier) {
+        if (framed) {
+            SectionLabel("Check engine")
+            Gap(18)
+        }
         when {
             codes == null -> {
                 StatusRow(pal.line, Ic.check, "Not checked yet", if (obd.status == ObdStatus.Connected) "Reading codes…" else "Plug in the adapter and turn the ignition on")
@@ -415,6 +469,29 @@ private fun coolant(t: Int?): Reading? {
     return Reading("$t", "°C", s, c)
 }
 
+private fun transmission(t: Double?): Reading? {
+    t ?: return null
+    val v = t.roundToInt()
+    val (st, c) = when {
+        v < 50 -> "Warming up" to Color.Unspecified
+        v <= 105 -> "Normal" to OK
+        v <= 120 -> "Running warm" to WARN
+        else -> "Hot · ease off" to ALERT
+    }
+    return Reading("$v", "°C", st, c)
+}
+
+private fun oil(t: Int?): Reading? {
+    t ?: return null
+    val (st, c) = when {
+        t < 70 -> "Warming up" to Color.Unspecified
+        t <= 120 -> "Normal" to OK
+        t <= 135 -> "Running warm" to WARN
+        else -> "Hot · ease off" to ALERT
+    }
+    return Reading("$t", "°C", st, c)
+}
+
 private fun intake(t: Int?): Reading? {
     t ?: return null
     return if (t <= 65) Reading("$t", "°C", "Normal", OK) else Reading("$t", "°C", "Hot", WARN)
@@ -425,38 +502,6 @@ private fun boost(psi: Double?, peak: Double?): Reading? {
     val shown = maxOf(0.0, psi)
     val status = if (peak != null && peak > 0.5) String.format(Locale.US, "Peak %.1f psi this drive", peak) else "No boost right now"
     return Reading(String.format(Locale.US, "%.1f", shown), "psi", status, OK)
-}
-
-@Composable
-private fun LiveDataPanel(obd: ObdManager, modifier: Modifier) {
-    val pal = LocalPal.current
-    val connected = obd.status == ObdStatus.Connected
-    val rpm = obd.rpm
-    Column(modifier.panel().padding(horizontal = px(26), vertical = px(26))) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = px(6)), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel("Live data")
-            val right = when {
-                !connected -> "Not connected"
-                rpm != null && rpm > 400 -> "Engine running · " + String.format(Locale.US, "%,d", rpm) + " rpm"
-                else -> "Engine off"
-            }
-            Txt(right, 18, pal.fg2, tabular = true, maxLines = 1)
-        }
-        Gap(16)
-        val sp = obd.supported
-        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(px(14))) {
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(14))) {
-                Tile("Battery", if (connected) battery(obd.volts, rpm) else null, connected, Modifier.weight(1f))
-                Tile("Coolant", if (connected) coolant(obd.coolant) else null, connected && 0x05 in sp, Modifier.weight(1f))
-                Tile("Turbo boost", if (connected) boost(obd.boostPsi, obd.peakBoostPsi) else null, connected && 0x0B in sp, Modifier.weight(1f))
-            }
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(14))) {
-                TrimTile(if (connected) obd.stft else null, if (connected) obd.ltft else null, Modifier.weight(2f))
-                Tile("Intake air", if (connected) intake(obd.intake) else null, connected && 0x0F in sp, Modifier.weight(1f))
-            }
-            TyresTile(obd, Modifier.weight(1f).fillMaxWidth())
-        }
-    }
 }
 
 @Composable
@@ -540,7 +585,7 @@ private fun TrimBar(label: String, v: Double?) {
 // ---------- Service ----------
 
 @Composable
-private fun ServicePanel(service: ServiceStore, now: Long, onDone: () -> Unit, modifier: Modifier) {
+private fun ServiceCurrent(service: ServiceStore, now: Long, onDone: () -> Unit, modifier: Modifier) {
     val pal = LocalPal.current
     val nextKm = service.nextKm
     val left = service.kmToNext
@@ -552,61 +597,47 @@ private fun ServicePanel(service: ServiceStore, now: Long, onDone: () -> Unit, m
     val status = if (overdue) "Due now" else "Due in ${fmtKm(left)} or by ${fmtDate(service.nextDueAt)}"
     val last = service.history.lastOrNull()
 
-    Column(
-        modifier.panel().padding(start = px(30), end = px(30), top = px(26), bottom = px(18)),
-        verticalArrangement = Arrangement.spacedBy(px(12)),
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel("Service")
-            Column(horizontalAlignment = Alignment.End) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Txt("Odometer ", 17, pal.fg2, maxLines = 1)
-                    Txt(fmtKm(service.odo.roundToInt()), 22, weight = FontWeight.SemiBold, tabular = true, maxLines = 1)
-                }
-                Txt(service.odoSourceText(), 14, pal.fg2, maxLines = 1)
-            }
-        }
-
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(px(14))) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(px(20)))
+                .clip(RoundedCornerShape(px(24)))
                 .background(if (red) ALERT.copy(alpha = 0.12f) else tileBg())
-                .padding(horizontal = px(20), vertical = px(16)),
-            verticalArrangement = Arrangement.spacedBy(px(10)),
+                .padding(horizontal = px(28), vertical = px(24)),
+            verticalArrangement = Arrangement.spacedBy(px(14)),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Txt(fmtKm(nextKm).removeSuffix(" km") + " km service", 23, weight = FontWeight.SemiBold, maxLines = 1)
-                    Gap(3)
-                    Txt(status, 17, statusColor, FontWeight.Medium, maxLines = 1)
+                    Txt(fmtKm(nextKm) + " service", 30, weight = FontWeight.SemiBold, maxLines = 1)
+                    Gap(4)
+                    Txt(status, 21, statusColor, FontWeight.Medium, maxLines = 1)
                     if (last != null) {
-                        Gap(3)
-                        Txt("Last service: ${fmtKm(last.km)} · ${fmtDate(last.at)}", 15, pal.fg2, maxLines = 1)
+                        Gap(4)
+                        Txt("Last service: ${fmtKm(last.km)} · ${fmtDate(last.at)}", 18, pal.fg2, maxLines = 1)
                     }
                 }
-                Gap(12)
+                Gap(14)
                 if (service.canUndo) {
                     SmallButton("Undo") { service.undoLast() }
-                    Gap(10)
+                    Gap(12)
                 }
                 PillButton("Done…", GO, Color.White, onDone)
             }
-            Box(Modifier.fillMaxWidth().height(px(6)).clip(RoundedCornerShape(px(3))).background(pal.line)) {
+            Box(Modifier.fillMaxWidth().height(px(8)).clip(RoundedCornerShape(px(4))).background(pal.line)) {
                 Box(
                     Modifier
                         .fillMaxWidth(frac.coerceIn(0.02f, 1f))
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(px(3)))
+                        .clip(RoundedCornerShape(px(4)))
                         .background(if (red) ALERT else if (amber) WARN else OK),
                 )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(px(5))) {
+            Column(verticalArrangement = Arrangement.spacedBy(px(8))) {
                 service.work(nextKm, service.nextDueAt).forEach { (verb, what) ->
                     Row {
-                        Txt(verb, 16, pal.fg2, FontWeight.SemiBold, modifier = Modifier.width(px(76)))
-                        Gap(8)
-                        Txt(what, 16, lineHeight = 22)
+                        Txt(verb, 20, pal.fg2, FontWeight.SemiBold, modifier = Modifier.width(px(96)))
+                        Gap(10)
+                        Txt(what, 20, lineHeight = 27)
                     }
                 }
             }
@@ -615,36 +646,48 @@ private fun ServicePanel(service: ServiceStore, now: Long, onDone: () -> Unit, m
         if (service.extraOilPending) {
             val oilLeft = service.extraOilKm - service.odo.roundToInt()
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(px(16))).background(tileBg()).padding(horizontal = px(18), vertical = px(10)),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(px(18))).background(tileBg()).padding(horizontal = px(22), vertical = px(12)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Txt("Extra oil change · hot climate", 19, weight = FontWeight.SemiBold, maxLines = 1)
-                    Txt(if (oilLeft > 0) "At ${fmtKm(service.extraOilKm)} · in ${fmtKm(oilLeft)}" else "Due now (${fmtKm(service.extraOilKm)})", 15, if (oilLeft > 0) pal.fg2 else Color(0xFFF5C26B), maxLines = 1)
+                    Txt("Extra oil change · hot climate", 21, weight = FontWeight.SemiBold, maxLines = 1)
+                    Txt(
+                        if (oilLeft > 0) "At ${fmtKm(service.extraOilKm)} · in ${fmtKm(oilLeft)}" else "Due now (${fmtKm(service.extraOilKm)})",
+                        18,
+                        if (oilLeft > 0) pal.fg2 else Color(0xFFF5C26B),
+                        maxLines = 1,
+                    )
                 }
                 SmallButton("Done") { service.markExtraOilDone() }
             }
         }
+    }
+}
 
-        SectionLabel("Coming up", 16)
+@Composable
+private fun ServiceComing(service: ServiceStore, modifier: Modifier) {
+    val pal = LocalPal.current
+    Column(modifier) {
+        SectionLabel("Coming up", 18)
+        Gap(6)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
             service.comingUp().forEach { (title, sub, km) ->
-                Row(Modifier.fillMaxWidth().padding(vertical = px(9)), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(vertical = px(14)), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Txt(title, 19, weight = FontWeight.SemiBold, maxLines = 1)
-                        Txt(sub, 15, pal.fg2, maxLines = 2)
+                        Txt(title, 23, weight = FontWeight.SemiBold, maxLines = 1)
+                        Txt(sub, 18, pal.fg2, maxLines = 2)
                     }
                     Gap(14)
                     val d = km - service.odo.roundToInt()
-                    Txt(if (d > 0) "in ${fmtKm(d)}" else "due now", 17, weight = FontWeight.Medium, tabular = true, maxLines = 1)
+                    Txt(if (d > 0) "in ${fmtKm(d)}" else "due now", 20, weight = FontWeight.Medium, tabular = true, maxLines = 1)
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(pal.line))
             }
-            Gap(10)
-            Txt("From your owner's manual (schedule for all countries except Russia, Belarus, Azerbaijan and Kazakhstan).", 14, pal.fg2)
+            Gap(12)
+            Txt("From your owner's manual (schedule for all countries except Russia, Belarus, Azerbaijan and Kazakhstan).", 16, pal.fg2)
             service.backupNote?.let {
                 Gap(6)
-                Txt("Backup: $it", 14, pal.fg2)
+                Txt("Backup: $it", 16, pal.fg2)
             }
         }
     }
@@ -706,112 +749,6 @@ private fun tyreColor(level: Int, has: Boolean): Color = when {
     else -> OK
 }
 
-/** The four tyres around a little car seen from above (front at the top). */
-@Composable
-private fun TyresTile(obd: ObdManager, modifier: Modifier) {
-    val pal = LocalPal.current
-    val psi = (0..3).map { obd.psiAt(it) }
-    val levels = psi.map { ObdManager.tyreLevel(it) }
-    val worst = levels.maxOrNull() ?: 0
-    val wi = levels.indexOf(worst)
-    val has = psi.any { it != null }
-    val status = when {
-        !has -> if (obd.status == ObdStatus.Connected) "Waiting for the tyre sensors" else "No readings yet"
-        worst == 2 -> TYRE_NAMES[wi] + " is low"
-        worst == 1 -> TYRE_NAMES[wi] + if ((psi[wi] ?: 0.0) > ObdManager.TYRE_REC) " is high" else " is a bit low"
-        else -> "All four normal"
-    }
-    val now = System.currentTimeMillis()
-    val asOf = if (has && now - obd.tyresAt > 3 * 60_000L) {
-        val t = obd.tyresAt
-        val time = SimpleDateFormat("h:mm a", Locale.ENGLISH).format(Date(t))
-        " · as of " + if (now - t < 20 * 3_600_000L) time else SimpleDateFormat("d MMM", Locale.ENGLISH).format(Date(t)) + ", " + time
-    } else {
-        ""
-    }
-    Row(
-        modifier
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(px(20)))
-            .background(if (worst == 2) ALERT.copy(alpha = 0.14f) else tileBg())
-            .padding(horizontal = px(20), vertical = px(10)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.width(px(200)), verticalArrangement = Arrangement.spacedBy(px(5))) {
-            Txt("Tyres", 18, pal.fg2, maxLines = 1)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(px(10)).clip(CircleShape).background(if (has) tyreColor(worst, true) else pal.fg2))
-                Gap(8)
-                Txt(status, 17, maxLines = 2, lineHeight = 21)
-            }
-            Txt("Recommended ${ObdManager.TYRE_REC.roundToInt()} psi$asOf", 15, pal.fg2, maxLines = 2, lineHeight = 19)
-        }
-        Gap(16)
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(px(16))) {
-                TyreValue(obd, 0, levels[0])
-                TyreValue(obd, 2, levels[2])
-            }
-            Gap(20)
-            val colors = (0..3).map { tyreColor(levels[it], psi[it] != null) }
-            Canvas(Modifier.size(px(64), px(104))) {
-                val k = size.width / 64f
-                val body = pal.fg
-                fun tyre(x: Float, y: Float, c: Color) =
-                    drawRoundRect(c, topLeft = Offset(x * k, y * k), size = Size(12 * k, 22 * k), cornerRadius = CornerRadius(4 * k))
-                tyre(2f, 14f, colors[0])
-                tyre(50f, 14f, colors[1])
-                tyre(2f, 70f, colors[2])
-                tyre(50f, 70f, colors[3])
-                drawRoundRect(body.copy(alpha = 0.10f), topLeft = Offset(10 * k, 4 * k), size = Size(44 * k, 96 * k), cornerRadius = CornerRadius(14 * k))
-                drawRoundRect(
-                    body.copy(alpha = 0.35f),
-                    topLeft = Offset(10 * k, 4 * k),
-                    size = Size(44 * k, 96 * k),
-                    cornerRadius = CornerRadius(14 * k),
-                    style = Stroke(width = 2 * k),
-                )
-                val screen = Path().apply {
-                    moveTo(16 * k, 30 * k)
-                    quadraticTo(32 * k, 22 * k, 48 * k, 30 * k)
-                }
-                drawPath(screen, body.copy(alpha = 0.45f), style = Stroke(width = 2 * k))
-            }
-            Gap(20)
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(px(16))) {
-                TyreValue(obd, 1, levels[1])
-                TyreValue(obd, 3, levels[3])
-            }
-        }
-    }
-}
-
-@Composable
-private fun TyreValue(obd: ObdManager, pos: Int, level: Int) {
-    val pal = LocalPal.current
-    val p = obd.psiAt(pos)
-    val t = obd.tempAt(pos)
-    Row {
-        Txt(
-            p?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
-            30,
-            when (level) {
-                2 -> ALERT_TEXT
-                1 -> WARN
-                else -> pal.fg
-            },
-            tabular = true,
-            maxLines = 1,
-            modifier = Modifier.alignByBaseline(),
-        )
-        Txt(" psi", 16, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
-        if (t != null) {
-            Gap(10)
-            Txt("$t °C", 15, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
-        }
-    }
-}
-
 /** After a tyre rotation: which sensor is on which wheel. */
 @Composable
 internal fun TyrePositionsDialog(obd: ObdManager, onClose: () -> Unit) {
@@ -864,6 +801,315 @@ internal fun TyrePositionsDialog(obd: ObdManager, onClose: () -> Unit) {
             PillButton("Swap front and rear", tileBg(), pal.fg) { obd.swapFrontRear() }
             Gap(16)
             PillButton("Reset", tileBg(), pal.fg) { obd.changeTyreMap(listOf(0, 1, 2, 3)) }
+        }
+    }
+}
+
+// ---------- At a glance ----------
+
+private val ALERT_BG = Color(0xCC781C20)
+
+/** One big reading: label, a large number, and a short status that only turns colour when it matters. */
+@Composable
+private fun BigCard(label: String, r: Reading?, empty: String, modifier: Modifier) {
+    val pal = LocalPal.current
+    val shape = RoundedCornerShape(px(28))
+    Column(
+        modifier
+            .clip(shape)
+            .background(if (r?.color == ALERT) ALERT_BG else pal.panel)
+            .border(1.dp, pal.line, shape)
+            .padding(horizontal = px(32), vertical = px(28)),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Txt(label, 24, pal.fg2, maxLines = 1)
+        Row {
+            Txt(r?.value ?: "—", 108, weight = FontWeight.Light, tabular = true, maxLines = 1, lineHeight = 112, modifier = Modifier.alignByBaseline())
+            if (r != null) Txt(" " + r.unit, 34, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val dot = r?.color?.takeIf { it != Color.Unspecified } ?: pal.fg2
+            Box(Modifier.size(px(14)).clip(CircleShape).background(dot))
+            Gap(12)
+            Txt(r?.status ?: empty, 26, weight = FontWeight.Medium, maxLines = 1)
+        }
+    }
+}
+
+/** The car seen from above (front at the top) with each tyre coloured by its state. */
+@Composable
+private fun CarTop(colors: List<Color>, modifier: Modifier) {
+    val body = LocalPal.current.fg
+    Canvas(modifier) {
+        val k = size.width / 64f
+        fun tyre(x: Float, y: Float, c: Color) =
+            drawRoundRect(c, topLeft = Offset(x * k, y * k), size = Size(12 * k, 22 * k), cornerRadius = CornerRadius(4 * k))
+        tyre(2f, 14f, colors[0])
+        tyre(50f, 14f, colors[1])
+        tyre(2f, 70f, colors[2])
+        tyre(50f, 70f, colors[3])
+        drawRoundRect(body.copy(alpha = 0.10f), topLeft = Offset(10 * k, 4 * k), size = Size(44 * k, 96 * k), cornerRadius = CornerRadius(14 * k))
+        drawRoundRect(
+            body.copy(alpha = 0.35f),
+            topLeft = Offset(10 * k, 4 * k),
+            size = Size(44 * k, 96 * k),
+            cornerRadius = CornerRadius(14 * k),
+            style = Stroke(width = 2 * k),
+        )
+        val screen = Path().apply {
+            moveTo(16 * k, 30 * k)
+            quadraticTo(32 * k, 22 * k, 48 * k, 30 * k)
+        }
+        drawPath(screen, body.copy(alpha = 0.45f), style = Stroke(width = 2 * k))
+    }
+}
+
+@Composable
+private fun BigTyresCard(obd: ObdManager, modifier: Modifier) {
+    val pal = LocalPal.current
+    val psi = (0..3).map { obd.psiAt(it) }
+    val levels = psi.map { ObdManager.tyreLevel(it) }
+    val worst = levels.maxOrNull() ?: 0
+    val wi = levels.indexOf(worst)
+    val has = psi.any { it != null }
+    val status = when {
+        !has -> if (obd.status == ObdStatus.Connected) "Waiting for the sensors" else "No readings yet"
+        worst == 2 -> TYRE_NAMES[wi] + " is low"
+        worst == 1 -> TYRE_NAMES[wi] + if ((psi[wi] ?: 0.0) > ObdManager.TYRE_REC) " is high" else " is a bit low"
+        else -> "All normal"
+    }
+    val now = System.currentTimeMillis()
+    val asOf = if (has && now - obd.tyresAt > 3 * 60_000L) {
+        val t = obd.tyresAt
+        val time = SimpleDateFormat("h:mm a", Locale.ENGLISH).format(Date(t))
+        " · as of " + if (now - t < 20 * 3_600_000L) time else SimpleDateFormat("d MMM", Locale.ENGLISH).format(Date(t)) + ", " + time
+    } else {
+        ""
+    }
+    val shape = RoundedCornerShape(px(28))
+    Column(
+        modifier
+            .clip(shape)
+            .background(if (worst == 2) ALERT_BG else pal.panel)
+            .border(1.dp, pal.line, shape)
+            .padding(horizontal = px(30), vertical = px(24)),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Txt("Tyres", 24, pal.fg2, maxLines = 1, modifier = Modifier.weight(1f))
+            Box(Modifier.size(px(14)).clip(CircleShape).background(if (has) tyreColor(worst, true) else pal.fg2))
+            Gap(12)
+            Txt(status, 26, weight = FontWeight.Medium, maxLines = 1)
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(px(18))) {
+                BigTyre(psi[0], levels[0])
+                BigTyre(psi[2], levels[2])
+            }
+            Gap(30)
+            CarTop((0..3).map { tyreColor(levels[it], psi[it] != null) }, Modifier.size(px(92), px(150)))
+            Gap(30)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(px(18))) {
+                BigTyre(psi[1], levels[1])
+                BigTyre(psi[3], levels[3])
+            }
+        }
+        Txt("Recommended ${ObdManager.TYRE_REC.roundToInt()} psi$asOf", 18, pal.fg2, maxLines = 1)
+    }
+}
+
+@Composable
+private fun BigTyre(p: Double?, level: Int) {
+    val pal = LocalPal.current
+    Row {
+        Txt(
+            p?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
+            54,
+            when (level) {
+                2 -> ALERT_TEXT
+                1 -> WARN
+                else -> pal.fg
+            },
+            tabular = true,
+            maxLines = 1,
+            modifier = Modifier.alignByBaseline(),
+        )
+        Txt(" psi", 22, pal.fg2, maxLines = 1, modifier = Modifier.alignByBaseline())
+    }
+}
+
+/** A big button on the Car health page that opens a sheet with the details. */
+@Composable
+private fun SheetButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconBg: Color,
+    title: String,
+    sub: String,
+    subColor: Color,
+    bg: Color?,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val pal = LocalPal.current
+    val shape = RoundedCornerShape(px(28))
+    Row(
+        modifier
+            .clip(shape)
+            .background(bg ?: pal.panel)
+            .border(1.dp, pal.line, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = px(28)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(px(72)).clip(CircleShape).background(iconBg), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(px(38)))
+        }
+        Gap(22)
+        Column(Modifier.weight(1f)) {
+            Txt(title, 30, weight = FontWeight.SemiBold, maxLines = 1)
+            Gap(6)
+            Txt(sub, 21, subColor, maxLines = 1)
+        }
+        Gap(12)
+        Icon(Ic.chevron, contentDescription = null, tint = pal.fg2, modifier = Modifier.size(px(34)))
+    }
+}
+
+@Composable
+private fun CodesButton(obd: ObdManager, modifier: Modifier, onClick: () -> Unit) {
+    val pal = LocalPal.current
+    val codes = obd.codes
+    val pending = obd.pending.filter { codes == null || it !in codes }
+    val first = codes?.firstOrNull() ?: pending.firstOrNull()
+    when {
+        codes == null -> SheetButton(
+            Ic.check, pal.fg2.copy(alpha = 0.4f), "Check engine",
+            if (obd.status == ObdStatus.Connected) "Reading codes…" else "Not checked yet",
+            pal.fg2, null, modifier, onClick,
+        )
+        first == null -> SheetButton(Ic.check, GO, "No trouble codes", "The engine isn't reporting faults", pal.fg2, null, modifier, onClick)
+        else -> {
+            val n = codes?.size ?: 0
+            val title = when {
+                n == 1 -> "1 trouble code"
+                n > 1 -> "$n trouble codes"
+                pending.size == 1 -> "1 pending code"
+                else -> "${pending.size} pending codes"
+            }
+            SheetButton(
+                Ic.alert, if (n > 0) ALERT else WARN, title, "$first · " + Dtc.describe(first),
+                Color(0xFFFFDADB), if (n > 0) ALERT_BG else null, modifier, onClick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServiceButton(service: ServiceStore, now: Long, modifier: Modifier, onClick: () -> Unit) {
+    val pal = LocalPal.current
+    val left = service.kmToNext
+    val overdue = left <= 0 || now >= service.nextDueAt
+    val frac = service.progress(now)
+    val red = overdue || frac >= 0.9f
+    val amber = frac >= 0.75f
+    val oilDue = service.extraOilPending && service.extraOilKm <= service.odo.roundToInt()
+    SheetButton(
+        Ic.wrench,
+        Color.White.copy(alpha = 0.10f),
+        fmtKm(service.nextKm) + " service",
+        when {
+            overdue -> "Due now"
+            oilDue -> "Extra oil change due now"
+            else -> "In ${fmtKm(left)} or by ${fmtDate(service.nextDueAt)}"
+        },
+        if (red) Color(0xFFFFDADB) else if (amber || oilDue) Color(0xFFF5C26B) else pal.fg2,
+        if (red) ALERT_BG else null,
+        modifier,
+        onClick,
+    )
+}
+
+/** A large panel over the page with a title, an optional extra in the title row, and Close. */
+@Composable
+private fun SheetFrame(
+    title: String,
+    width: Number,
+    onClose: () -> Unit,
+    extra: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val pal = LocalPal.current
+    val shape = RoundedCornerShape(px(32))
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .width(px(width))
+                .height(px(580))
+                .clip(shape)
+                .background(pal.sheet)
+                .border(1.dp, pal.line, shape)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                .padding(horizontal = px(44), vertical = px(36)),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Txt(title, 36, weight = FontWeight.SemiBold, maxLines = 1)
+                Gap(24)
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { extra() }
+                PillButton("Close", tileBg(), pal.fg, onClose)
+            }
+            Gap(22)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun MoreReadings(obd: ObdManager, service: ServiceStore, modifier: Modifier) {
+    val pal = LocalPal.current
+    val connected = obd.status == ObdStatus.Connected
+    val sp = obd.supported
+    val rpm = obd.rpm
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(px(18))) {
+        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(18))) {
+            Tile("Intake air", if (connected) intake(obd.intake) else null, connected && 0x0F in sp, Modifier.weight(1f))
+            Tile(
+                "Engine speed",
+                if (connected && rpm != null) Reading(String.format(Locale.US, "%,d", rpm), "rpm", if (rpm > 400) "Engine running" else "Engine off", Color.Unspecified) else null,
+                connected,
+                Modifier.weight(1f),
+            )
+            Tile("Turbo boost", if (connected) boost(obd.boostPsi, obd.peakBoostPsi) else null, connected && 0x0B in sp, Modifier.weight(1f))
+            Tile("Engine oil", if (connected) oil(obd.oilTemp) else null, connected && obd.oilTemp != null, Modifier.weight(1f))
+        }
+        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(18))) {
+            TrimTile(if (connected) obd.stft else null, if (connected) obd.ltft else null, Modifier.weight(2f))
+            Column(
+                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(px(20))).background(tileBg()).padding(horizontal = px(20), vertical = px(14)),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Txt("Tyre temperatures", 18, pal.fg2, maxLines = 1)
+                Column(verticalArrangement = Arrangement.spacedBy(px(6))) {
+                    listOf(0 to 1, 2 to 3).forEach { (l, r) ->
+                        Row {
+                            Txt("${TYRE_NAMES[l].replace("Front ", "F ").replace("Rear ", "R ")} " + (obd.tempAt(l)?.let { "$it°" } ?: "—"), 22, tabular = true, maxLines = 1, modifier = Modifier.weight(1f))
+                            Txt("${TYRE_NAMES[r].replace("Front ", "F ").replace("Rear ", "R ")} " + (obd.tempAt(r)?.let { "$it°" } ?: "—"), 22, tabular = true, maxLines = 1, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+                Txt("°C · rise as the tyres warm up", 16, pal.fg2, maxLines = 1)
+            }
+            Tile(
+                "Odometer",
+                Reading(String.format(Locale.US, "%,d", service.odo.roundToInt()), "km", service.odoSourceText(), Color.Unspecified),
+                true,
+                Modifier.weight(1f),
+            )
         }
     }
 }

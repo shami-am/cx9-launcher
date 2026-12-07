@@ -18,9 +18,14 @@ Settings → Apps → Default apps → Home app, then pick the original one. Or 
 
 Both have their own button on the home screen's bottom bar.
 
-- **Car health**: trouble codes, live engine data, tyre pressures and the service schedule. Needs a USB ELM327 OBD adapter (switch on HS-CAN) for the codes, live data, tyres and the odometer.
+- **Car health**: at a glance — coolant, battery, transmission temperature and tyre pressures in large numbers, plus
+  three big buttons for **Check engine** (codes, Clear codes), **Service** (schedule, Done) and **More readings**
+  (boost, engine oil, intake air, fuel trim, tyre temperatures, odometer). Needs a USB ELM327 OBD adapter (switch on HS-CAN).
   Tyre sensors only start sending after a few minutes of driving; until then the last readings are shown with their time.
+  The transmission temperature needs one warm drive (about 10 minutes) for the app to work out how to read it.
   After a tyre rotation, set **Customize → Tyre positions**.
+- **Direction & Qibla**: tap the heading/elevation line under the date. The dial turns with the car (front at the top)
+  and shows where the Qibla is; heading comes from GPS while driving and is kept when parked.
 - **Trips & fuel**: a trip computer (this drive, and since your last reset) and a fuel log with prices for 91, 95 and 98.
   Distance comes from GPS. Fuel comes from the OBD adapter's engine data and is corrected by your full-tank fill-ups;
   without the adapter it's estimated from your fill-up average.

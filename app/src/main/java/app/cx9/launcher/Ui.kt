@@ -233,6 +233,8 @@ fun LauncherApp(
                 CarHealthPage(obd, service, onBack = { page = null })
             } else if (page == "trips") {
                 TripsPage(obd, service, trips, speed, onBack = { page = null })
+            } else if (page == "direction") {
+                DirectionPage(speed, onBack = { page = null })
             } else Column(
                 Modifier
                     .fillMaxSize()
@@ -240,7 +242,7 @@ fun LauncherApp(
                     .padding(start = px(40), end = px(40), top = px(20), bottom = px(28)),
             ) {
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
-                    ClockPanel(now, weather, speed, obd, hasLocation, onAskLocation, Modifier.width(px(460)).fillMaxHeight())
+                    ClockPanel(now, weather, speed, obd, hasLocation, onAskLocation, { page = "direction" }, Modifier.width(px(460)).fillMaxHeight())
                     MediaPanel(media, Modifier.width(px(600)).fillMaxHeight())
                     Shortcuts(store, apps, media, onPick = { drawer = it }, modifier = Modifier.weight(1f).fillMaxHeight())
                 }
@@ -330,7 +332,16 @@ private fun LocationWatcher(store: Store, hasLocation: Boolean) {
 // ---------- Clock and weather ----------
 
 @Composable
-private fun ClockPanel(now: Long, weather: Weather?, speed: SpeedState, obd: ObdManager, hasLocation: Boolean, onAskLocation: () -> Unit, modifier: Modifier) {
+private fun ClockPanel(
+    now: Long,
+    weather: Weather?,
+    speed: SpeedState,
+    obd: ObdManager,
+    hasLocation: Boolean,
+    onAskLocation: () -> Unit,
+    onDirection: () -> Unit,
+    modifier: Modifier,
+) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val is24 = DateFormat.is24HourFormat(ctx)
@@ -353,6 +364,9 @@ private fun ClockPanel(now: Long, weather: Weather?, speed: SpeedState, obd: Obd
             }
             Gap(10)
             Txt(day, 30, pal.fg2, maxLines = 1)
+            Gap(22)
+            // Heading, elevation and the Qibla arrow; tap for the Direction & Qibla page.
+            DirectionLine(speed, Modifier.clip(RoundedCornerShape(px(12))).clickable(onClick = onDirection).padding(vertical = px(4)))
         }
         Column {
             Box(Modifier.fillMaxWidth().height(1.dp).background(pal.line))

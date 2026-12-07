@@ -45,6 +45,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.Locale
+import kotlin.math.roundToInt
 
 enum class ObdStatus { NoAdapter, UsbAsleep, NeedsPermission, Connecting, NotAnswering, NoCar, Connected }
 
@@ -162,8 +163,31 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     var tyreMap by mutableStateOf(listOf(0, 1, 2, 3))
         private set
     private var tyresWork: Boolean? = null
+
+    /** Transmission fluid temperature (°C); null until the reading's scale is known. */
+    var atf by mutableStateOf<Double?>(null)
+        private set
+
+    /** True while the transmission answers but it's not yet clear how to read its number (needs a warm engine). */
+    var atfChecking by mutableStateOf(false)
+        private set
+
+    /** True once the transmission didn't answer the temperature request on this connection. */
+    val atfUnavailable: Boolean get() = atfWorks == false
+
+    /** Engine oil temperature (°C), if the car shares it. */
+    var oilTemp by mutableStateOf<Int?>(null)
+        private set
+    private var atfWorks: Boolean? = null
+    private var atfMisses = 0
+    private var oilWorks: Boolean? = null
+    private var lastHeatRead = 0L
+    private var engineOnSince = 0L
     private var tyreMisses = 0
     private var lastTyreRead = 0L
+
+    // How the transmission temperature is scaled: 16 or 80 (posted CX-9 formulas disagree), 0 until checked.
+    private var atfDiv = 0
     private var protoNum: String? = null
     private var lastRpmAt = 0L
     private var lastSpeedSample = 0L
@@ -205,6 +229,7 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
 
     init {
         loadTyres()
+        atfDiv = prefs.getInt("atfDiv", 0)
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -523,6 +548,11 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
             heard = true
             rpm = (it[0] * 256 + it[1]) / 4
             lastRpmAt = now
+            if ((rpm ?: 0) > 400) {
+                if (engineOnSince == 0L) engineOnSince = now
+            } else {
+                engineOnSince = 0L
+            }
         }
         // Several rounds without an answer: the ignition was switched off.
         silent = if (heard) 0 else silent + 1
@@ -560,6 +590,7 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         if (now - codesCheckedAt > 60_000) readCodes()
         if (now - lastDistanceRead > 30_000) readDistance()
         if (tyresWork != false && now - lastTyreRead > (if (detailed) 15_000L else 60_000L)) readTyres()
+        if (now - lastHeatRead > (if (detailed) 10_000L else 30_000L)) readHeat(sp)
         cycle++
         delay(if (detailed) 150 else 400)
     }
@@ -654,6 +685,96 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
             // Back to asking every module, as normal.
             send("ATSH7DF", 1_000)
         }
+    }
+
+    // ---------- Transmission and oil temperature ----------
+
+    private suspend fun readHeat(sp: Set<Int>) {
+        lastHeatRead = SystemClock.elapsedRealtime()
+        if (atfWorks != false) readAtf()
+        if (0x5C in sp) {
+            pid(0x5C)?.getOrNull(0)?.let { oilTemp = it - 40 }
+        } else if (oilWorks != false) {
+            readMazdaOil()
+        }
+    }
+
+    /** Mazda request 22 1E1C to the transmission computer (7E1). */
+    private suspend fun readAtf() {
+        val d = try {
+            send("ATSH7E1", 1_000)
+            dataAfter(send("221E1C", 1_500), "621E1C")
+        } finally {
+            send("ATSH7DF", 1_000)
+        }
+        if (d == null || d.size < 2) {
+            if (atfWorks == null && ++atfMisses >= 2) {
+                atfWorks = false
+                atfChecking = false
+                log("The transmission didn't share its temperature")
+            }
+            return
+        }
+        atfWorks = true
+        val raw = d[0] * 256 + d[1]
+        val signed = (if (d[0] >= 128) d[0] - 256 else d[0]) * 256 + d[1]
+        val by16 = signed / 16.0
+        val by80 = raw / 80.0
+        if (atfDiv == 0) {
+            // Once the engine has been warm for 10 minutes the fluid is well above air temperature,
+            // and only one of the two formulas gives a believable number (they differ fivefold).
+            val warm = (coolant ?: 0) >= 80 && engineOnSince != 0L && SystemClock.elapsedRealtime() - engineOnSince > 10 * 60_000L
+            val ok16 = by16 in 40.0..130.0
+            val ok80 = by80 in 40.0..130.0
+            if (warm && ok16 != ok80) {
+                atfDiv = if (ok16) 16 else 80
+                prefs.edit().putInt("atfDiv", atfDiv).apply()
+                log(
+                    String.format(
+                        Locale.US,
+                        "Transmission: raw %d reads %.0f °C (÷16) or %.0f °C (÷80); using ÷%d",
+                        raw, by16, by80, atfDiv,
+                    ),
+                )
+            }
+        }
+        atfChecking = atfDiv == 0
+        atf = when (atfDiv) {
+            16 -> by16
+            80 -> by80
+            else -> null
+        }
+    }
+
+    /** Engine oil temperature by Mazda/Ford request 22 1310 to the engine computer, kept only if it makes sense. */
+    private suspend fun readMazdaOil() {
+        val d = try {
+            send("ATSH7E0", 1_000)
+            dataAfter(send("221310", 1_500), "621310")
+        } finally {
+            send("ATSH7DF", 1_000)
+        }
+        if (d == null || d.size < 2) {
+            if (oilWorks == null) oilWorks = false
+            return
+        }
+        val t = ((d[0] * 256 + d[1]) / 100.0 - 40).roundToInt()
+        if (t !in -40..160) {
+            oilWorks = false
+            return
+        }
+        if (oilWorks == null) {
+            // Only trust it once the engine is warm: oil then runs within about 40 °C of the coolant.
+            val c = coolant ?: return
+            if (c < 70) return
+            if (kotlin.math.abs(t - c) > 40) {
+                oilWorks = false
+                return
+            }
+            oilWorks = true
+            log("Engine oil temperature read from the car")
+        }
+        oilTemp = t
     }
 
     // ---------- Tyres ----------
@@ -904,6 +1025,10 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         odoMisses = 0
         tyresWork = null
         tyreMisses = 0
+        atfWorks = null
+        atfMisses = 0
+        oilWorks = null
+        engineOnSince = 0L
         lateReply = false
         noPrompt = 0
         silent = 0
