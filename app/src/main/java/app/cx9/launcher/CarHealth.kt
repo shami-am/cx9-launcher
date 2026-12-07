@@ -920,7 +920,7 @@ internal fun TyrePositionsDialog(obd: ObdManager, onClose: () -> Unit) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             PillButton("Swap front and rear", tileBg(), pal.fg) { obd.swapFrontRear() }
             Gap(16)
-            PillButton("Reset", tileBg(), pal.fg) { obd.setTyreMap(listOf(0, 1, 2, 3)) }
+            PillButton("Reset", tileBg(), pal.fg) { obd.changeTyreMap(listOf(0, 1, 2, 3)) }
         }
     }
 }

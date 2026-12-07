@@ -673,12 +673,12 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         if (other < 0 || other == pos) return
         m[other] = m[pos]
         m[pos] = sensor
-        setTyreMap(m)
+        changeTyreMap(m)
     }
 
-    fun swapFrontRear() = setTyreMap(listOf(tyreMap[2], tyreMap[3], tyreMap[0], tyreMap[1]))
+    fun swapFrontRear() = changeTyreMap(listOf(tyreMap[2], tyreMap[3], tyreMap[0], tyreMap[1]))
 
-    fun setTyreMap(m: List<Int>) {
+    fun changeTyreMap(m: List<Int>) {
         if (m.sorted() != listOf(0, 1, 2, 3)) return
         tyreMap = m
         prefs.edit().putString("tyreMap", m.joinToString("")).apply()
