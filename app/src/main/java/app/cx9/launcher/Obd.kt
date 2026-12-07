@@ -7,6 +7,11 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableStateListOf
 import androidx.core.content.ContextCompat
+import com.hoho.android.usbserial.driver.Ch34xSerialDriver
+import com.hoho.android.usbserial.driver.Cp21xxSerialDriver
+import com.hoho.android.usbserial.driver.FtdiSerialDriver
+import com.hoho.android.usbserial.driver.ProbeTable
+import com.hoho.android.usbserial.driver.ProlificSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialDriver
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
@@ -85,6 +90,11 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     /** The USB chip, e.g. "CH340 · 1A86:7523". */
     var chip by mutableStateOf<String?>(null)
         private set
+
+    /** Every USB device the screen can see right now, e.g. "1A86:7523 USB Serial" or "None". */
+    var usbSeen by mutableStateOf("—")
+        private set
+    private var lastUsbLogged: String? = null
 
     /** What the adapter calls itself and the speed it talks at, e.g. "ELM327 v1.5 · 38400 baud". */
     var elm by mutableStateOf<String?>(null)
@@ -179,6 +189,7 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     /** Closes the adapter and starts again from scratch. */
     fun reconnectNow() {
         log("Reconnect tapped")
+        lastUsbLogged = null
         askedFor = null
         reconnect = true
         if (job?.isActive != true) job = scope.launch { loop() }
@@ -268,6 +279,38 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         usb.requestPermission(device, pi)
     }
 
+    private fun describe(d: UsbDevice): String {
+        val name = try {
+            d.productName
+        } catch (e: Exception) {
+            null
+        }
+        return String.format(Locale.US, "%04X:%04X", d.vendorId, d.productId) + (name?.let { " $it" } ?: "")
+    }
+
+    /** Serial chips with IDs the standard list doesn't know, matched by maker. */
+    private fun fallbackDriver(usb: UsbManager, devices: List<UsbDevice>): UsbSerialDriver? {
+        val table = ProbeTable()
+        var any = false
+        for (d in devices) {
+            val cls: Class<out UsbSerialDriver>? = when (d.vendorId) {
+                0x1A86 -> Ch34xSerialDriver::class.java
+                0x0403 -> FtdiSerialDriver::class.java
+                0x10C4 -> Cp21xxSerialDriver::class.java
+                0x067B -> ProlificSerialDriver::class.java
+                else -> null
+            }
+            if (cls != null) {
+                table.addProduct(d.vendorId, d.productId, cls)
+                any = true
+            }
+        }
+        if (!any) return null
+        val driver = UsbSerialProber(table).findAllDrivers(usb).firstOrNull()
+        if (driver != null) log("Using ${chipName(driver)} for ${describe(driver.device)}")
+        return driver
+    }
+
     private fun chipName(d: UsbSerialDriver): String {
         val n = d.javaClass.simpleName
         return when {
@@ -281,7 +324,14 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
 
     private suspend fun connect(): Boolean {
         val usb = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
+        val devices = usb.deviceList.values.toList()
+        usbSeen = if (devices.isEmpty()) "None" else devices.joinToString(", ") { describe(it) }
+        if (usbSeen != lastUsbLogged) {
+            lastUsbLogged = usbSeen
+            log("USB devices the screen sees: $usbSeen")
+        }
         val driver = UsbSerialProber.getDefaultProber().findAllDrivers(usb).firstOrNull()
+            ?: fallbackDriver(usb, devices)
         if (driver == null) {
             if (status != ObdStatus.NoAdapter) log("No adapter found on USB")
             status = ObdStatus.NoAdapter

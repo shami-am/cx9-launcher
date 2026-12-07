@@ -263,13 +263,15 @@ internal fun AdapterDialog(obd: ObdManager, onClose: () -> Unit) {
                 }
             }
         }
-        Gap(16)
+        Gap(12)
+        Txt("USB devices the screen sees: " + obd.usbSeen, 17, pal.fg2, maxLines = 1)
+        Gap(12)
         Txt("What happened (newest first)", 17, pal.fg2)
         Gap(8)
         Column(
             Modifier
                 .fillMaxWidth()
-                .height(px(214))
+                .height(px(190))
                 .clip(RoundedCornerShape(px(18)))
                 .background(tileBg())
                 .verticalScroll(rememberScrollState())
