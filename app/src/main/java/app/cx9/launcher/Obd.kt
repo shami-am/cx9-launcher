@@ -1,6 +1,17 @@
 package app.cx9.launcher
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.mutableStateListOf
+import androidx.core.content.ContextCompat
+import com.hoho.android.usbserial.driver.UsbSerialDriver
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
 import android.content.Context
 import android.content.Intent
 import android.hardware.usb.UsbDevice
@@ -28,7 +39,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.Locale
 
-enum class ObdStatus { NoAdapter, NeedsPermission, Connecting, NoCar, Connected }
+enum class ObdStatus { NoAdapter, NeedsPermission, Connecting, NotAnswering, NoCar, Connected }
 
 /**
  * Talks to an ELM327 OBD-II adapter plugged into the screen's USB port
@@ -68,6 +79,21 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     var supported by mutableStateOf<Set<Int>>(emptySet())
         private set
 
+    /** Recent connection events, newest last, shown in the adapter window. */
+    val events = mutableStateListOf<String>()
+
+    /** The USB chip, e.g. "CH340 · 1A86:7523". */
+    var chip by mutableStateOf<String?>(null)
+        private set
+
+    /** What the adapter calls itself and the speed it talks at, e.g. "ELM327 v1.5 · 38400 baud". */
+    var elm by mutableStateOf<String?>(null)
+        private set
+
+    /** How the car talks, e.g. "ISO 15765-4 (CAN 11/500)". */
+    var protocol by mutableStateOf<String?>(null)
+        private set
+
     /** True while the Car health page is open, so every reading is polled. */
     @Volatile
     var detailed = false
@@ -79,7 +105,17 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val io = Mutex()
     private var port: UsbSerialPort? = null
-    private var askedPermission = false
+    private var askedFor: Int? = null
+    private val poke = Channel<Unit>(Channel.CONFLATED)
+    private val main = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var reconnect = false
+    private var screenOffAt = 0L
+    private var lastLoopAt = 0L
+    private var silent = 0
+    private var noPrompt = 0
+    private var lateReply = false
     private var baro: Int? = null
     private var cycle = 0
     private var lastSpeedAt = 0L
@@ -90,10 +126,71 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     private var lastFuelSample = 0L
     private var lambda: Double? = null
 
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    log("USB device unplugged")
+                    askedFor = null
+                    reconnect = true
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    log("USB device plugged in")
+                    askedFor = null
+                }
+                Intent.ACTION_SCREEN_OFF -> screenOffAt = SystemClock.elapsedRealtime()
+                Intent.ACTION_SCREEN_ON -> {
+                    // After the car has been off, start the adapter again from scratch.
+                    if (screenOffAt != 0L && SystemClock.elapsedRealtime() - screenOffAt > 20_000L && port != null) {
+                        log("Screen back on: reconnecting")
+                        reconnect = true
+                    }
+                }
+                PERMISSION -> {
+                    val ok = i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    log(if (ok) "USB access allowed" else "USB access not allowed")
+                }
+            }
+            poke.trySend(Unit)
+        }
+    }
+
+    init {
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(PERMISSION)
+        }
+        try {
+            ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        } catch (e: Exception) {
+        }
+    }
+
     /** Starts (or keeps) talking to the adapter. It keeps going in the background for the trip computer. */
     fun resume() {
         visible = true
         if (job?.isActive != true) job = scope.launch { loop() }
+        poke.trySend(Unit)
+    }
+
+    /** Closes the adapter and starts again from scratch. */
+    fun reconnectNow() {
+        log("Reconnect tapped")
+        askedFor = null
+        reconnect = true
+        if (job?.isActive != true) job = scope.launch { loop() }
+        poke.trySend(Unit)
+    }
+
+    private fun log(msg: String) {
+        val line = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()) + "   " + msg
+        main.post {
+            events.add(line)
+            while (events.size > 40) events.removeAt(0)
+        }
     }
 
     fun pause() {
@@ -101,7 +198,8 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     }
 
     fun askPermissionAgain() {
-        askedPermission = false
+        askedFor = null
+        poke.trySend(Unit)
     }
 
     /** Speed from the car itself, if the adapter is connected and the reading is fresh. */
@@ -119,11 +217,26 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         status == ObdStatus.Connected && (rpm ?: 0) > 400 && SystemClock.elapsedRealtime() - lastRpmAt < 3_000
 
     private suspend fun loop() {
+        var failures = 0
         while (currentCoroutineContext().isActive) {
+            // A long gap means the screen was asleep (car off): the old connection can't be trusted.
+            val t = SystemClock.elapsedRealtime()
+            if (lastLoopAt != 0L && t - lastLoopAt > 30_000L && port != null) {
+                log("Woke up after ${(t - lastLoopAt) / 1000} s: reconnecting")
+                reconnect = true
+            }
+            lastLoopAt = t
             try {
+                if (reconnect) {
+                    reconnect = false
+                    close()
+                }
                 if (port == null) {
-                    if (!connect()) {
-                        delay(3_000)
+                    if (connect()) {
+                        failures = 0
+                    } else {
+                        failures++
+                        rest(if (failures < 10) 3_000L else 10_000L)
                         continue
                     }
                 }
@@ -131,9 +244,10 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                log("Connection lost: " + (e.message ?: e.javaClass.simpleName))
                 close()
-                status = ObdStatus.NoAdapter
-                delay(2_000)
+                status = ObdStatus.Connecting
+                rest(2_000L)
             }
             if (status != ObdStatus.Connected) {
                 lastSpeedSample = 0L
@@ -142,43 +256,102 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         }
     }
 
+    /** Waits, but wakes up early when something happens (USB plugged in, screen on, Reconnect). */
+    private suspend fun rest(ms: Long) {
+        withTimeoutOrNull(ms) { poke.receive() }
+    }
+
     private fun requestPermission(usb: UsbManager, device: UsbDevice) {
         val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-        val pi = PendingIntent.getBroadcast(ctx, 0, Intent("app.cx9.launcher.USB_PERMISSION").setPackage(ctx.packageName), flags)
+        val pi = PendingIntent.getBroadcast(ctx, 0, Intent(PERMISSION).setPackage(ctx.packageName), flags)
+        log("Asking for USB access")
         usb.requestPermission(device, pi)
+    }
+
+    private fun chipName(d: UsbSerialDriver): String {
+        val n = d.javaClass.simpleName
+        return when {
+            n.startsWith("Ch34") -> "CH340"
+            n.startsWith("Ftdi") -> "FTDI"
+            n.startsWith("Cp21") -> "CP210x"
+            n.startsWith("Prolific") -> "PL2303"
+            else -> n.removeSuffix("SerialDriver")
+        }
     }
 
     private suspend fun connect(): Boolean {
         val usb = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
         val driver = UsbSerialProber.getDefaultProber().findAllDrivers(usb).firstOrNull()
         if (driver == null) {
+            if (status != ObdStatus.NoAdapter) log("No adapter found on USB")
             status = ObdStatus.NoAdapter
-            askedPermission = false
+            chip = null
+            askedFor = null
             return false
         }
-        if (!usb.hasPermission(driver.device)) {
+        val dev = driver.device
+        chip = chipName(driver) + String.format(Locale.US, " · %04X:%04X", dev.vendorId, dev.productId)
+        if (!usb.hasPermission(dev)) {
+            if (status != ObdStatus.NeedsPermission) log("Found ${chipName(driver)}, waiting for USB access")
             status = ObdStatus.NeedsPermission
-            if (!askedPermission) {
-                askedPermission = true
-                requestPermission(usb, driver.device)
+            // A replugged or re-woken adapter is a new device to Android, so ask again for it.
+            if (askedFor != dev.deviceId) {
+                askedFor = dev.deviceId
+                requestPermission(usb, dev)
             }
             return false
         }
         status = ObdStatus.Connecting
-        val connection = usb.openDevice(driver.device) ?: return false
-        val p = driver.ports.firstOrNull() ?: return false
-        p.open(connection)
+        val connection = usb.openDevice(dev)
+        if (connection == null) {
+            log("Android couldn't open the USB adapter")
+            status = ObdStatus.NotAnswering
+            return false
+        }
+        val p = driver.ports.firstOrNull()
+        if (p == null) {
+            connection.close()
+            return false
+        }
+        try {
+            p.open(connection)
+        } catch (e: Exception) {
+            try {
+                connection.close()
+            } catch (x: Exception) {
+            }
+            log("Couldn't open the USB adapter: " + (e.message ?: e.javaClass.simpleName))
+            status = ObdStatus.NotAnswering
+            return false
+        }
         port = p
-        for (baud in listOf(38400, 115200, 9600)) {
+        try {
+            p.setDTR(true)
+            p.setRTS(true)
+        } catch (e: Exception) {
+        }
+        for (baud in listOf(38400, 115200, 9600, 57600)) {
             p.setParameters(baud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-            val r = send("ATZ", 2_500)
+            // Clear anything half-sent or left over from before the car was switched off.
+            raw("\r")
+            delay(200)
+            drain()
+            var r = send("ATZ", 3_000)
+            if (!r.contains("ELM", ignoreCase = true)) r = send("ATI", 1_500)
             if (r.contains("ELM", ignoreCase = true)) {
+                val name = r.lines().firstOrNull { it.contains("ELM", ignoreCase = true) }?.trim() ?: "ELM327"
+                elm = "$name · $baud baud"
+                log("Adapter answered: $name at $baud baud")
                 for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATSP0")) send(c, 1_500)
+                noPrompt = 0
+                silent = 0
                 identifyCar()
                 return true
             }
         }
+        log("The adapter didn't answer at any speed")
         close()
+        status = ObdStatus.NotAnswering
         return false
     }
 
@@ -196,8 +369,13 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
             base += 0x20
         }
         supported = pids
+        val was = status
         status = if (pids.isEmpty()) ObdStatus.NoCar else ObdStatus.Connected
+        if (pids.isEmpty() && was != ObdStatus.NoCar) log("No answer from the car (ignition off?)")
         if (pids.isNotEmpty()) {
+            log("Car answered: ${pids.size} readings available")
+            protocol = send("ATDP", 1_500).lines().firstOrNull()?.removePrefix("AUTO, ")?.trim()
+            silent = 0
             baro = if (0x33 in pids) pid(0x33)?.getOrNull(0) else null
             readCodes()
             readDistance()
@@ -205,6 +383,7 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
     }
 
     private suspend fun poll() {
+        if (noPrompt >= 4) throw IOException("The adapter stopped answering")
         if (status == ObdStatus.NoCar) {
             delay(5_000)
             identifyCar()
@@ -213,7 +392,9 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
         val now = SystemClock.elapsedRealtime()
         val sp = supported
         val detailed = this.detailed && visible
+        var heard = false
         pid(0x0D)?.getOrNull(0)?.let {
+            heard = true
             speed = it
             lastSpeedAt = now
             if (it >= 5) lastMovingAt = now
@@ -225,8 +406,21 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
             lastSpeedSample = now
         }
         pid(0x0C)?.takeIf { it.size >= 2 }?.let {
+            heard = true
             rpm = (it[0] * 256 + it[1]) / 4
             lastRpmAt = now
+        }
+        // Several rounds without an answer: the ignition was switched off.
+        silent = if (heard) 0 else silent + 1
+        if (silent >= 5) {
+            silent = 0
+            log("The car stopped answering (ignition off?)")
+            status = ObdStatus.NoCar
+            rpm = null
+            speed = null
+            lastSpeedSample = 0L
+            lastFuelSample = 0L
+            return
         }
         fuelRate(sp)?.let { lph ->
             val dt = if (lastFuelSample != 0L) (now - lastFuelSample).coerceAtMost(5_000L) else 0L
@@ -392,16 +586,31 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
 
     private suspend fun send(cmd: String, timeout: Long = 1_200): String = io.withLock {
         val p = port ?: throw IOException("Adapter not open")
+        if (lateReply) {
+            // The last command timed out; throw away its late answer so replies don't get mixed up.
+            drainLocked(p)
+            lateReply = false
+        }
         p.write((cmd + "\r").toByteArray(Charsets.US_ASCII), 500)
         val sb = StringBuilder()
         val buf = ByteArray(256)
         val end = SystemClock.elapsedRealtime() + timeout
+        var prompt = false
         while (SystemClock.elapsedRealtime() < end) {
             val n = p.read(buf, 100)
             if (n > 0) {
                 sb.append(String(buf, 0, n, Charsets.US_ASCII))
-                if (sb.indexOf(">") >= 0) break
+                if (sb.indexOf(">") >= 0) {
+                    prompt = true
+                    break
+                }
             }
+        }
+        if (prompt) {
+            noPrompt = 0
+        } else {
+            noPrompt++
+            lateReply = true
         }
         sb.toString()
             .replace(">", "")
@@ -413,11 +622,35 @@ class ObdManager(private val ctx: Context, private val service: ServiceStore, pr
             .joinToString("\n")
     }
 
+    private suspend fun raw(text: String) = io.withLock {
+        port?.write(text.toByteArray(Charsets.US_ASCII), 500)
+    }
+
+    private suspend fun drain() = io.withLock {
+        port?.let { drainLocked(it) }
+    }
+
+    private fun drainLocked(p: UsbSerialPort) {
+        val buf = ByteArray(256)
+        repeat(20) {
+            if (p.read(buf, 50) <= 0) return
+        }
+    }
+
     private fun close() {
         try {
             port?.close()
         } catch (e: Exception) {
         }
         port = null
+        lateReply = false
+        noPrompt = 0
+        silent = 0
+        lastSpeedSample = 0L
+        lastFuelSample = 0L
+    }
+
+    companion object {
+        const val PERMISSION = "app.cx9.launcher.USB_PERMISSION"
     }
 }

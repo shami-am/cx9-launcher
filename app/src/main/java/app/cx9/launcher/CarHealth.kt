@@ -95,7 +95,7 @@ private fun ago(checkedAt: Long): String {
 
 /** The top row shared by the Car health and Trips & fuel pages: Home, the title, then anything extra and the adapter status. */
 @Composable
-internal fun PageHeader(title: String, obd: ObdManager, onBack: () -> Unit, extra: @Composable () -> Unit = {}) {
+internal fun PageHeader(title: String, obd: ObdManager, onBack: () -> Unit, onStatus: () -> Unit, extra: @Composable () -> Unit = {}) {
     val pal = LocalPal.current
     Row(Modifier.fillMaxWidth().height(px(64)), verticalAlignment = Alignment.CenterVertically) {
         Row(
@@ -111,7 +111,7 @@ internal fun PageHeader(title: String, obd: ObdManager, onBack: () -> Unit, extr
         Spacer(Modifier.weight(1f))
         extra()
         Gap(16)
-        StatusChip(obd)
+        StatusChip(obd, onStatus)
     }
 }
 
@@ -123,6 +123,7 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
     var confirmClear by remember { mutableStateOf(false) }
     var confirmService by remember { mutableStateOf(false) }
     var editOdo by remember { mutableStateOf(false) }
+    var adapterOpen by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -143,7 +144,7 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
                 .windowInsetsPadding(WindowInsets.systemBars)
                 .padding(start = px(40), end = px(40), top = px(20), bottom = px(28)),
         ) {
-            PageHeader("Car health", obd, onBack)
+            PageHeader("Car health", obd, onBack, onStatus = { adapterOpen = true })
             Gap(24)
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
                 CheckEnginePanel(obd, onClear = { confirmClear = true }, modifier = Modifier.width(px(470)).fillMaxHeight())
@@ -194,30 +195,97 @@ fun CarHealthPage(obd: ObdManager, service: ServiceStore, onBack: () -> Unit) {
                 service.setOdometerManual(km.toDouble())
             }
         }
+        if (adapterOpen) AdapterDialog(obd, onClose = { adapterOpen = false })
     }
 }
 
 @Composable
-private fun StatusChip(obd: ObdManager) {
+private fun statusLabel(status: ObdStatus): Pair<String, Color> {
     val pal = LocalPal.current
-    val (text, color) = when (obd.status) {
+    return when (status) {
         ObdStatus.NoAdapter -> "Adapter not plugged in" to pal.fg2
-        ObdStatus.NeedsPermission -> "Tap to allow USB access" to WARN
+        ObdStatus.NeedsPermission -> "Allow USB access" to WARN
         ObdStatus.Connecting -> "Connecting to the adapter…" to WARN
+        ObdStatus.NotAnswering -> "Adapter not answering" to ALERT
         ObdStatus.NoCar -> "Adapter found · turn the ignition on" to WARN
         ObdStatus.Connected -> "Adapter connected" to OK
     }
+}
+
+/** The adapter status; tap it for details and Reconnect. */
+@Composable
+private fun StatusChip(obd: ObdManager, onClick: () -> Unit) {
+    val (text, color) = statusLabel(obd.status)
     Row(
         Modifier
             .height(px(52))
             .panel(26)
-            .clickable(enabled = obd.status == ObdStatus.NeedsPermission) { obd.askPermissionAgain() }
+            .clickable(onClick = onClick)
             .padding(horizontal = px(22)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(px(12)).clip(CircleShape).background(color))
         Gap(12)
         Txt(text, 19, weight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** Details about the OBD adapter, what happened recently, and a Reconnect button. */
+@Composable
+internal fun AdapterDialog(obd: ObdManager, onClose: () -> Unit) {
+    val pal = LocalPal.current
+    val (text, color) = statusLabel(obd.status)
+    DialogFrame(1100, onDismiss = onClose, top = true) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Txt("OBD adapter", 34, weight = FontWeight.SemiBold)
+            PillButton("Close", tileBg(), pal.fg, onClose)
+        }
+        Gap(16)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(14))) {
+            listOf(
+                "Status" to text,
+                "USB chip" to (obd.chip ?: "Not found"),
+                "Adapter" to (obd.elm ?: "—"),
+                "Car" to (obd.protocol ?: "—"),
+            ).forEachIndexed { i, (label, value) ->
+                Column(
+                    Modifier.weight(1f).height(px(96)).clip(RoundedCornerShape(px(18))).background(tileBg()).padding(horizontal = px(18), vertical = px(12)),
+                ) {
+                    Txt(label, 16, pal.fg2, maxLines = 1)
+                    Gap(4)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (i == 0) {
+                            Box(Modifier.size(px(12)).clip(CircleShape).background(color))
+                            Gap(10)
+                        }
+                        Txt(value, 19, weight = FontWeight.SemiBold, maxLines = 2, lineHeight = 24)
+                    }
+                }
+            }
+        }
+        Gap(16)
+        Txt("What happened (newest first)", 17, pal.fg2)
+        Gap(8)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .height(px(214))
+                .clip(RoundedCornerShape(px(18)))
+                .background(tileBg())
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = px(18), vertical = px(12)),
+        ) {
+            if (obd.events.isEmpty()) Txt("Nothing yet.", 17, pal.fg2)
+            obd.events.asReversed().forEach { Txt(it, 17, tabular = true, maxLines = 1) }
+        }
+        Gap(18)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (obd.status == ObdStatus.NeedsPermission) {
+                PillButton("Allow USB access", tileBg(), pal.fg) { obd.askPermissionAgain() }
+                Gap(16)
+            }
+            PillButton("Reconnect", pal.accent, pal.onAccent) { obd.reconnectNow() }
+        }
     }
 }
 

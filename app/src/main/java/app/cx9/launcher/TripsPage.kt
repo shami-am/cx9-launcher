@@ -226,6 +226,7 @@ fun TripsPage(obd: ObdManager, service: ServiceStore, trips: TripStore, speed: S
     var addFill by remember { mutableStateOf(false) }
     var deleteFill by remember { mutableStateOf<FillUp?>(null) }
     var homesOpen by remember { mutableStateOf(false) }
+    var adapterOpen by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -241,7 +242,7 @@ fun TripsPage(obd: ObdManager, service: ServiceStore, trips: TripStore, speed: S
                 .windowInsetsPadding(WindowInsets.systemBars)
                 .padding(start = px(40), end = px(40), top = px(20), bottom = px(28)),
         ) {
-            PageHeader("Trips & fuel", obd, onBack) {
+            PageHeader("Trips & fuel", obd, onBack, onStatus = { adapterOpen = true }) {
                 Row(
                     Modifier
                         .height(px(52))
@@ -318,6 +319,7 @@ fun TripsPage(obd: ObdManager, service: ServiceStore, trips: TripStore, speed: S
             }
         }
         if (homesOpen) HomesDialog(trips, speed, onClose = { homesOpen = false })
+        if (adapterOpen) AdapterDialog(obd, onClose = { adapterOpen = false })
     }
 }
 
