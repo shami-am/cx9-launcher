@@ -24,6 +24,10 @@ Both have their own button on the home screen's bottom bar.
   Tyre sensors only start sending after a few minutes of driving; until then the last readings are shown with their time.
   Transmission temperature uses the formula CX-9 owners use with ScanGauge/Torque; the raw value is logged in the adapter window.
   After a tyre rotation, set **Customize → Tyre positions**.
+- **Google Maps directions**: under Now playing, a card shows Google Maps' next turn, distance to it, time and
+  distance left and arrival time while Maps navigates on this screen (not inside CarPlay). Tap it to open Maps; End stops
+  navigation. When not navigating, it offers your saved homes (Trips & fuel → Homes) to start navigation in one tap.
+  It uses the same notification access as Now playing.
 - **Direction & Qibla**: tap the heading/elevation line under the date. The dial turns with the car (front at the top)
   and shows where the Qibla is; heading comes from GPS while driving and is kept when parked.
 - **Trips & fuel**: a trip computer (this drive, and since your last reset) and a fuel log with prices for 91, 95 and 98.

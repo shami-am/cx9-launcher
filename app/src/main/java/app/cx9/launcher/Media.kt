@@ -10,6 +10,7 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,8 +18,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 
-/** Android only shares other apps' music sessions with apps that have notification access, so this stays empty. */
-class MediaListenerService : NotificationListenerService()
+/**
+ * Android only shares other apps' music sessions with apps that have notification access.
+ * The same access lets the home screen read Google Maps' navigation notification (next turn, time left, arrival).
+ */
+class MediaListenerService : NotificationListenerService() {
+    override fun onListenerConnected() {
+        try {
+            activeNotifications?.forEach { Nav.posted(this, it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (sbn != null) Nav.posted(this, sbn)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (sbn != null) Nav.removed(sbn)
+    }
+
+    override fun onListenerDisconnected() = Nav.clear()
+}
 
 /** Whatever is playing right now, from any app (TLink included, if it shares its music with Android). */
 class MediaState(private val ctx: Context) {

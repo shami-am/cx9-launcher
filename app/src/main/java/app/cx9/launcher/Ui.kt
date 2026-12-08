@@ -1,5 +1,6 @@
 package app.cx9.launcher
 
+import androidx.compose.foundation.layout.aspectRatio
 import android.content.Context
 import android.content.Intent
 import android.location.Location
@@ -243,7 +244,11 @@ fun LauncherApp(
             ) {
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(px(32))) {
                     ClockPanel(now, weather, speed, obd, hasLocation, onAskLocation, { page = "direction" }, Modifier.width(px(460)).fillMaxHeight())
-                    MediaPanel(media, Modifier.width(px(600)).fillMaxHeight())
+                    Column(Modifier.width(px(600)).fillMaxHeight()) {
+                        MediaPanel(media, Modifier.weight(1f).fillMaxWidth())
+                        Gap(24)
+                        NavPanel(trips, speed, Modifier.weight(1f).fillMaxWidth())
+                    }
                     Shortcuts(store, apps, media, onPick = { drawer = it }, modifier = Modifier.weight(1f).fillMaxHeight())
                 }
                 Gap(24)
@@ -432,72 +437,76 @@ private fun MediaPanel(media: MediaState, modifier: Modifier) {
         }
     }
 
-    Column(
-        modifier.panel().padding(horizontal = px(38), vertical = px(34)),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        if (!media.hasAccess) {
-            Icon(Ic.music, contentDescription = null, tint = pal.accent, modifier = Modifier.size(px(64)))
-            Column {
-                Txt("Show what's playing", 34, weight = FontWeight.SemiBold)
-                Gap(10)
-                Txt("Allow notification access once, so music from CarPlay or any app shows here.", 22, pal.fg2)
+    if (!media.hasAccess) {
+        Row(modifier.panel().padding(horizontal = px(28)), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Ic.music, contentDescription = null, tint = pal.accent, modifier = Modifier.size(px(56)))
+            Gap(22)
+            Column(Modifier.weight(1f)) {
+                Txt("Show what's playing", 28, weight = FontWeight.SemiBold, maxLines = 1)
+                Gap(6)
+                Txt("Allow notification access once, for music and Google Maps directions.", 19, pal.fg2, maxLines = 2, lineHeight = 25)
             }
+            Gap(16)
             PillButton("Allow", pal.accent, pal.onAccent) { Sys.openMediaAccess(ctx) }
-        } else {
-        Row(
-            Modifier.clip(RoundedCornerShape(px(20))).clickable(enabled = media.packageName != null) { media.openPlayer(ctx) },
-            verticalAlignment = Alignment.CenterVertically,
+        }
+        return
+    }
+
+    Row(modifier.panel().padding(horizontal = px(28), vertical = px(24)), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(px(18)))
+                .background(pal.accentSoft)
+                .clickable(enabled = media.packageName != null) { media.openPlayer(ctx) },
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                Modifier.size(px(190)).clip(RoundedCornerShape(px(20))).background(pal.accentSoft),
-                contentAlignment = Alignment.Center,
+            val art = media.art
+            if (art != null) {
+                Image(art, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Icon(Ic.music, contentDescription = null, tint = pal.accent, modifier = Modifier.size(px(64)))
+            }
+        }
+        Gap(24)
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(px(12))).clickable(enabled = media.packageName != null) { media.openPlayer(ctx) },
             ) {
-                val art = media.art
-                if (art != null) {
-                    Image(art, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                } else {
-                    Icon(Ic.music, contentDescription = null, tint = pal.accent, modifier = Modifier.size(px(76)))
+                Txt(media.title ?: "Nothing playing", 30, weight = FontWeight.SemiBold, maxLines = 1)
+                Gap(4)
+                Txt(
+                    media.artist?.takeIf { it.isNotBlank() } ?: media.source ?: if (media.title == null) "Start music in CarPlay or any app" else "",
+                    22,
+                    pal.fg2,
+                    maxLines = 1,
+                )
+            }
+            if (media.duration > 0) {
+                val pos = media.position(tick)
+                val frac = (pos.toFloat() / media.duration).coerceIn(0f, 1f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt(clock(pos), 16, pal.fg2, tabular = true, maxLines = 1)
+                    Gap(12)
+                    Box(Modifier.weight(1f).height(px(6)).clip(RoundedCornerShape(px(3))).background(pal.line)) {
+                        Box(Modifier.fillMaxWidth(frac).fillMaxHeight().clip(RoundedCornerShape(px(3))).background(pal.accent))
+                    }
+                    Gap(12)
+                    Txt(clock(media.duration), 16, pal.fg2, tabular = true, maxLines = 1)
                 }
             }
-            Gap(30)
-            Column {
-                Txt((media.source ?: "Now playing").uppercase(), 18, pal.fg2, FontWeight.SemiBold, maxLines = 1)
-                Gap(10)
-                Txt(media.title ?: "Nothing playing", 40, weight = FontWeight.SemiBold, maxLines = 2, lineHeight = 46)
-                Gap(10)
-                Txt(media.artist ?: if (media.title == null) "Start music in CarPlay or any app" else "", 26, pal.fg2, maxLines = 1)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(px(10)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (media.canSeek) SeekButton("−10") { media.seekBy(-10_000) }
+                RoundButton(Ic.prev, 62, Color.Transparent, pal.fg, 34) { media.previous() }
+                RoundButton(if (media.playing) Ic.pause else Ic.play, 76, pal.accent, pal.onAccent, 34) { media.playPause() }
+                RoundButton(Ic.next, 62, Color.Transparent, pal.fg, 34) { media.next() }
+                if (media.canSeek) SeekButton("+10") { media.seekBy(10_000) }
             }
-        }
-
-        if (media.duration > 0) {
-            val pos = media.position(tick)
-            val frac = (pos.toFloat() / media.duration).coerceIn(0f, 1f)
-            Column {
-                Box(Modifier.fillMaxWidth().height(px(8)).clip(RoundedCornerShape(px(4))).background(pal.line)) {
-                    Box(Modifier.fillMaxWidth(frac).fillMaxHeight().clip(RoundedCornerShape(px(4))).background(pal.accent))
-                }
-                Gap(10)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Txt(clock(pos), 18, pal.fg2, tabular = true)
-                    Txt(clock(media.duration), 18, pal.fg2, tabular = true)
-                }
-            }
-        } else {
-            Gap(1)
-        }
-
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(px(if (media.canSeek) 20 else 48), Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (media.canSeek) SeekButton("−10") { media.seekBy(-10_000) }
-            RoundButton(Ic.prev, 88, Color.Transparent, pal.fg, 44) { media.previous() }
-            RoundButton(if (media.playing) Ic.pause else Ic.play, 108, pal.accent, pal.onAccent, 46) { media.playPause() }
-            RoundButton(Ic.next, 88, Color.Transparent, pal.fg, 44) { media.next() }
-            if (media.canSeek) SeekButton("+10") { media.seekBy(10_000) }
-        }
         }
     }
 }
@@ -506,10 +515,10 @@ private fun MediaPanel(media: MediaState, modifier: Modifier) {
 private fun SeekButton(label: String, onClick: () -> Unit) {
     val pal = LocalPal.current
     Box(
-        Modifier.size(px(72)).clip(CircleShape).background(pal.line).clickable(onClick = onClick),
+        Modifier.size(px(54)).clip(CircleShape).background(pal.line).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Txt(label, 21, weight = FontWeight.SemiBold, tabular = true, maxLines = 1)
+        Txt(label, 17, weight = FontWeight.SemiBold, tabular = true, maxLines = 1)
     }
 }
 

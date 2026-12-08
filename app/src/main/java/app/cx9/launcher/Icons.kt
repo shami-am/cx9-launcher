@@ -105,6 +105,7 @@ object Ic {
     val kaaba = build("kaaba", emptyList(), listOf("M4 4h16v3.5H4z", "M4 10.5h16V20H4z"))
     val arrowUp = build("arrowUp", emptyList(), listOf("M12 3L19 13H14V21H10V13H5Z"))
     val plus = line("plus", "M12 5v14", "M5 12h14")
+    val search = build("search", listOf("M11 4a7 7 0 1 1 0 14a7 7 0 1 1 0-14z", "M20 20l-4-4"), width = 2f)
     val check = line("check", "M20 6L9 17l-5-5")
     val gauge = line("gauge", "M12 14l4-4", "M3.34 19a10 10 0 1 1 17.32 0")
     val back = line("back", "M15 18l-6-6 6-6")
